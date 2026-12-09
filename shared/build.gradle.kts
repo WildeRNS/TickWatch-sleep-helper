@@ -4,7 +4,7 @@ plugins {
 }
 
 android {
-    namespace = "com.hermes.sleepsync.shared"
+    namespace = "io.github.wilderens.sleepsync.shared"
     compileSdk = 37
     compileSdkMinor = 2
 

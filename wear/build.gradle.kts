@@ -5,12 +5,12 @@ plugins {
 }
 
 android {
-    namespace = "com.hermes.sleepsync.wear"
+    namespace = "io.github.wilderens.sleepsync.wear"
     compileSdk = 37
     compileSdkMinor = 2
 
     defaultConfig {
-        applicationId = "com.hermes.sleepsync"
+        applicationId = "io.github.wilderens.sleepsync"
         minSdk = 30
         targetSdk = 37
         versionCode = 1

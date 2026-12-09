@@ -5,12 +5,12 @@ plugins {
 }
 
 android {
-    namespace = "com.hermes.sleepsync.mobile"
+    namespace = "io.github.wilderens.sleepsync.mobile"
     compileSdk = 37
     compileSdkMinor = 2
 
     defaultConfig {
-        applicationId = "com.hermes.sleepsync"
+        applicationId = "io.github.wilderens.sleepsync"
         minSdk = 30
         targetSdk = 37
         versionCode = 1

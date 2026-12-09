@@ -1,0 +1,38 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Потрібна платформа і build-tools
+        run: |
+          yes | sdkmanager --licenses > /dev/null
+          sdkmanager --install "platform-tools" "platforms;android-37.2" "build-tools;37.0.0"
+
+      - name: Збірка й тести
+        run: ./gradlew --no-daemon assembleDebug testDebugUnitTest
+
+      - name: APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: apks
+          path: |
+            wear/build/outputs/apk/debug/wear-debug.apk
+            mobile/build/outputs/apk/debug/mobile-debug.apk

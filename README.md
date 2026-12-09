@@ -1,4 +1,11 @@
-# TicWatch sleep helper — трекінг сну на Wear OS з передачею на телефон
+# TicWatch sleep helper
+
+[![build](https://github.com/WildeRNS/TickWatch-sleep-helper/actions/workflows/build.yml/badge.svg)](https://github.com/WildeRNS/TickWatch-sleep-helper/actions/workflows/build.yml)
+
+Трекінг сну на Wear OS (TicWatch Pro 5) з передачею сесій на телефон.
+
+- `applicationId` (обидва застосунки): `io.github.wilderens.sleepsync`
+- Ліцензія: MIT
 
 Два застосунки в одному Gradle-проєкті:
 
@@ -67,11 +74,17 @@
 
 `local.properties` містить `sdk.dir` і в git не потрапляє.
 
-## Збірка й перевірка
+## Клонування і збірка
 
 ```bash
+git clone git@github.com:WildeRNS/TickWatch-sleep-helper.git
+cd TickWatch-sleep-helper
+echo "sdk.dir=$HOME/Android/Sdk" > local.properties   # свій шлях до Android SDK
 ./gradlew assembleDebug testDebugUnitTest
 ```
+
+Потрібні JDK 17 і Android SDK з `platforms;android-37.2` та `build-tools;37.0.0`.
+`local.properties` у репозиторій не входить (шлях до SDK у кожного свій).
 
 Артефакти:
 
@@ -85,9 +98,9 @@
 
 ```bash
 adb install -r wear/build/outputs/apk/debug/wear-debug.apk
-adb shell pm grant com.hermes.sleepsync android.permission.BODY_SENSORS
-adb shell pm grant com.hermes.sleepsync android.permission.ACTIVITY_RECOGNITION
-adb shell pm grant com.hermes.sleepsync android.permission.POST_NOTIFICATIONS
+adb shell pm grant io.github.wilderens.sleepsync android.permission.BODY_SENSORS
+adb shell pm grant io.github.wilderens.sleepsync android.permission.ACTIVITY_RECOGNITION
+adb shell pm grant io.github.wilderens.sleepsync android.permission.POST_NOTIFICATIONS
 ```
 
 Телефон:
@@ -96,7 +109,7 @@ adb shell pm grant com.hermes.sleepsync android.permission.POST_NOTIFICATIONS
 adb install -r mobile/build/outputs/apk/debug/mobile-debug.apk
 ```
 
-Обидва застосунки мають applicationId `com.hermes.sleepsync` — це нормальна практика для
+Обидва застосунки мають applicationId `io.github.wilderens.sleepsync` — це нормальна практика для
 пари wear+phone (спільний підпис, сумісність Data Layer), але означає, що вони не встановляться
 одночасно на один пристрій.
 
@@ -152,3 +165,7 @@ adb install -r mobile/build/outputs/apk/debug/mobile-debug.apk
   сервіс стартував на зарядці. Тепер «на зарядці» = `EXTRA_PLUGGED != 0` (AC/USB/Wireless/Dock) або
   статус `CHARGING`/`FULL`, плюс раз на хвилину перевірка під час сесії на випадок пропущеної події.
 
+
+## Ліцензія
+
+MIT — див. [LICENSE](LICENSE). Copyright (c) 2026 WildeRNS.
