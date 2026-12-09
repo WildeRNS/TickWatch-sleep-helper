@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -28,6 +30,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.wear.compose.material3.AppScaffold
 import androidx.wear.compose.material3.Button
@@ -50,6 +55,8 @@ import java.util.Date
 import java.util.Locale
 
 private enum class TimeTarget { START, END }
+
+private const val UI_TAG = "SleepAppUi"
 
 class MainActivity : ComponentActivity() {
 
@@ -104,8 +111,21 @@ fun WearApp() {
 
     LaunchedEffect(Unit) {
         TrackingState.pendingSessions.value = PendingQueue(context).size()
-        dndAccess = dnd.hasAccess()
         schedule = coordinator.current()
+    }
+
+    // The permission is granted outside the app (adb or system settings), so refresh it on resume —
+    // otherwise the "grant access" hint would stay on screen after the user grants it.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                dndAccess = dnd.hasAccess()
+                Log.i(UI_TAG, "DND access granted: $dndAccess")
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     AppScaffold {
@@ -208,13 +228,29 @@ fun WearApp() {
                     label = { Text(stringResource(R.string.label_dnd)) },
                 )
                 if (!dndAccess) {
-                    Button(
-                        onClick = {
-                            runCatching { context.startActivity(dnd.accessSettingsIntent()) }
-                            dndAccess = dnd.hasAccess()
-                        },
-                    ) {
-                        Text(stringResource(R.string.button_grant_dnd))
+                    Text(
+                        text = stringResource(R.string.dnd_no_access),
+                        style = MaterialTheme.typography.bodySmall,
+                        textAlign = TextAlign.Center,
+                    )
+                    Text(
+                        text = stringResource(R.string.dnd_no_access_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        textAlign = TextAlign.Center,
+                    )
+                    val settingsIntent = remember { dnd.settingsIntent() }
+                    if (settingsIntent != null) {
+                        Button(
+                            onClick = {
+                                val opened = runCatching { context.startActivity(settingsIntent) }.isSuccess
+                                dndAccess = dnd.hasAccess()
+                                if (!opened) {
+                                    TrackingState.status.value = context.getString(R.string.status_dnd_settings_missing)
+                                }
+                            },
+                        ) {
+                            Text(stringResource(R.string.button_open_settings))
+                        }
                     }
                 }
 

@@ -57,7 +57,18 @@
   зняття з зарядки розклад перевіряється знову.
 - **Не турбувати.** Якщо в розкладі увімкнено DND, сервіс на початку сесії ставить
   `INTERRUPTION_FILTER_NONE` і відновлює попередній фільтр після завершення. Потрібен дозвіл
-  «Доступ до режиму Не турбувати» (кнопка на годиннику веде прямо в це налаштування).
+  `ACCESS_NOTIFICATION_POLICY`, і **на Wear OS для нього немає екрана налаштувань** —
+  `Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS` на годиннику нікуди не резолвиться. Видається
+  через adb:
+
+  ```bash
+  adb shell cmd notification allow_dnd io.github.wilderens.sleepsync
+  ```
+
+  Запис `settings put secure enabled_notification_policy_access_packages <pkg>` **не працює**: список
+  виглядає правильно, але `isNotificationPolicyAccessGranted` далі повертає false і застосунок тихо
+  не може перемикати DND. Якщо дозволу немає, UI годинника це пояснює замість кнопки, що не працює;
+  дозвіл перевіряється при кожному поверненні в застосунок.
 
 ## Тулчейн
 
@@ -150,6 +161,12 @@ adb install -r mobile/build/outputs/apk/debug/mobile-debug.apk
 «Зупинити» вранці.
 
 ## Відомі дефекти, виправлені під час перевірки
+
+- **Кнопка «Дати доступ до DND» нічого не робила.** `Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS`
+  на Wear OS нікуди не резолвиться, `ActivityNotFoundException` ковтався `runCatching`, а стан дозволу
+  перечитувався ще до того, як користувач міг його видати. Тепер екран резолвиться перед показом
+  (фолбеки: налаштування сповіщень застосунку, сторінка застосунку), стан оновлюється на кожному
+  `ON_RESUME`, а якщо екрана немає — UI показує пояснення замість мертвої кнопки.
 
 - `stopSelf()` одразу після запуску відправки скасовував `lifecycleScope` → сесія лишалась у черзі
   (`JobCancellationException`). Тепер завершення йде у власному `CoroutineScope`, сервіс гаситься

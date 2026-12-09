@@ -3,6 +3,8 @@ package io.github.wilderens.sleepsync.wear.dnd
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.provider.Settings
 import android.util.Log
 
@@ -24,9 +26,35 @@ class DndController(context: Context) {
     fun hasAccess(): Boolean =
         notificationManager?.isNotificationPolicyAccessGranted == true
 
-    fun accessSettingsIntent(): Intent =
-        Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    /**
+     * Best available settings screen for granting the access, or null when the device has none.
+     *
+     * Wear OS has no `NOTIFICATION_POLICY_ACCESS_SETTINGS` screen at all, so asking for it blindly
+     * throws `ActivityNotFoundException`. The screen is resolved before it is offered to the user,
+     * and the fallbacks are notification settings and the app details page.
+     */
+    fun settingsIntent(): Intent? {
+        val candidates = listOf(
+            Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS),
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, appContext.packageName),
+            Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", appContext.packageName, null),
+            ),
+        )
+        for (intent in candidates) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val resolved = appContext.packageManager
+                .resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
+            if (resolved != null) {
+                Log.i(TAG, "DND settings screen: ${intent.action} -> ${resolved.activityInfo.name}")
+                return intent
+            }
+        }
+        Log.w(TAG, "No settings screen for DND access on this device")
+        return null
+    }
 
     fun isApplied(): Boolean = prefs.getBoolean(KEY_APPLIED, false)
 

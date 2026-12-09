@@ -37,7 +37,10 @@
     <string name="button_start_sleep">Start sleep</string>
     <string name="button_stop">Stop</string>
     <string name="button_retry_send">Retry sending</string>
-    <string name="button_grant_dnd">Grant DND access</string>
+    <string name="button_open_settings">Open settings</string>
+    <string name="dnd_no_access">DND access is not granted — the app cannot switch Do not disturb</string>
+    <string name="dnd_no_access_hint">Wear OS has no screen for this permission: it is granted on the watch with adb, or leave DND to the phone — the watch follows it.</string>
+    <string name="status_dnd_settings_missing">Settings screen is not available on this watch</string>
 
     <!-- Foreground service notification -->
     <string name="notification_channel_name">Sleep tracking</string>

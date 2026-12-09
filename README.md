@@ -57,8 +57,19 @@ Sessions shorter than 10 minutes are not stored (protection against accidental t
   plugged in mid-session, the session is finished and sent right away. Removing the watch from the
   charger re-evaluates the schedule.
 - **Do not disturb.** If DND is enabled in the schedule, the service sets
-  `INTERRUPTION_FILTER_NONE` at session start and restores the previous filter afterwards. It needs
-  the "Do not disturb access" permission (the watch button opens that settings screen directly).
+  `INTERRUPTION_FILTER_NONE` at session start and restores the previous filter afterwards.
+  This needs the notification-policy access (`ACCESS_NOTIFICATION_POLICY`), and **Wear OS has no
+  settings screen for it** — `Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS` resolves to
+  nothing on the watch. Grant it over adb:
+
+  ```bash
+  adb shell cmd notification allow_dnd io.github.wilderens.sleepsync
+  ```
+
+  Writing `settings put secure enabled_notification_policy_access_packages <pkg>` is **not** enough:
+  the list looks correct but `isNotificationPolicyAccessGranted` keeps returning false, and the app
+  silently cannot switch DND. When access is missing the watch UI explains this instead of showing a
+  button that cannot work; the app re-checks the permission on every resume.
 
 ## Toolchain
 
@@ -152,6 +163,12 @@ owner was moving, so AWAKE/LIGHT dominate. For a first real night: tap **Start s
 **Stop** in the morning.
 
 ## Known defects fixed during verification
+
+- **"Grant DND access" button did nothing.** `Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS` has
+  no handler on Wear OS, the `ActivityNotFoundException` was swallowed by `runCatching`, and the
+  permission flag was re-read before the user could grant anything. The screen is now resolved before
+  it is offered (fallbacks: app notification settings, app details), the state refreshes on every
+  `ON_RESUME`, and when no screen exists the UI shows an explanation instead of a dead button.
 
 - `stopSelf()` right after starting the send cancelled `lifecycleScope`, so the session stayed queued
   (`JobCancellationException`). Finishing now runs in its own `CoroutineScope`, and the service shuts

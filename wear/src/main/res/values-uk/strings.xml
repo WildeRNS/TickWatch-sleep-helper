@@ -37,7 +37,10 @@
     <string name="button_start_sleep">Почати сон</string>
     <string name="button_stop">Зупинити</string>
     <string name="button_retry_send">Повторити відправку</string>
-    <string name="button_grant_dnd">Дати доступ до DND</string>
+    <string name="button_open_settings">Відкрити налаштування</string>
+    <string name="dnd_no_access">Доступ до DND не видано — застосунок не може перемикати «Не турбувати»</string>
+    <string name="dnd_no_access_hint">На Wear OS такого екрана немає: дозвіл видається на годиннику через adb, або лишіть DND телефону — годинник його повторює.</string>
+    <string name="status_dnd_settings_missing">На цьому годиннику немає екрана налаштувань</string>
 
     <!-- Сповіщення foreground-сервісу -->
     <string name="notification_channel_name">Трекінг сну</string>
