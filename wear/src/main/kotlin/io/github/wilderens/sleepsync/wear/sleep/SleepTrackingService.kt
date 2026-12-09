@@ -313,6 +313,7 @@ class SleepTrackingService : LifecycleService() {
     private fun unregisterPowerReceiver() {
         if (!powerReceiverRegistered) return
         runCatching { unregisterReceiver(powerReceiver) }
+            .onFailure { Log.w(TAG, "Unable to unregister the power receiver", it) }
         powerReceiverRegistered = false
     }
 
