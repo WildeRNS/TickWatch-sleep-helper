@@ -22,13 +22,21 @@ const val SLEEP_SCHEDULE_STATE_PATH = "/sleep/schedule/state"
  */
 @Serializable
 data class SleepSchedule(
+    /** Track sleep automatically inside the window. */
     val enabled: Boolean = false,
     val startMinuteOfDay: Int = 21 * 60,
     val endMinuteOfDay: Int = 8 * 60,
+    /** Turn on Do not disturb when sleep is actually detected (not at the scheduled start). */
     val dndWhileSleeping: Boolean = true,
+    /** Switch the watch to vibrate mode inside its own window, regardless of sleep detection. */
+    val silentModeEnabled: Boolean = false,
+    val silentStartMinuteOfDay: Int = 21 * 60,
+    val silentEndMinuteOfDay: Int = 9 * 60,
 ) {
     val startLabel: String get() = formatMinuteOfDay(startMinuteOfDay)
     val endLabel: String get() = formatMinuteOfDay(endMinuteOfDay)
+    val silentStartLabel: String get() = formatMinuteOfDay(silentStartMinuteOfDay)
+    val silentEndLabel: String get() = formatMinuteOfDay(silentEndMinuteOfDay)
 }
 
 fun formatMinuteOfDay(minuteOfDay: Int): String {
@@ -59,12 +67,22 @@ data class SleepSession(
     val sessionId: String,
     val startUtcMs: Long,
     val endUtcMs: Long,
+    /** Kept for sessions recorded by older builds that stored stages; new sessions leave it empty. */
     val segments: List<SleepStageSegment> = emptyList(),
     val heartRate: List<HeartRateSample> = emptyList(),
     val movementScore: Float = 0f,
     val source: String = "wear",
+    /** First moment sleep was detected inside the tracking window (null if never detected). */
+    val asleepStartUtcMs: Long? = null,
+    /** Last moment sleep was still detected. */
+    val asleepEndUtcMs: Long? = null,
+    /** Total detected sleep time inside the window; 0 when sleep was never confirmed. */
+    val asleepMs: Long = 0,
 ) {
     val durationMs: Long get() = endUtcMs - startUtcMs
+
+    /** True for sessions recorded before sleep detection was introduced. */
+    val hasStages: Boolean get() = segments.isNotEmpty()
 
     val timeInStageMs: Map<SleepStage, Long>
         get() = segments.groupBy { it.stage }.mapValues { (_, v) -> v.sumOf { it.durationMs } }

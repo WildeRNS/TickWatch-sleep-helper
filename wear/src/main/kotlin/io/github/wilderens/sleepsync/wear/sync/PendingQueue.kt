@@ -13,12 +13,18 @@ class PendingQueue(context: Context) {
     private val json = Json { ignoreUnknownKeys = true }
     private val listSerializer = ListSerializer(SleepSession.serializer())
 
-    fun add(session: SleepSession) {
+    /**
+     * Queues a session.
+     *
+     * @param synchronous writes with `commit()`. Required when the caller is about to let the
+     * process die (`onDestroy`): `apply()` is asynchronous and the write is lost when the process
+     * goes away right after it, which silently dropped partial sessions.
+     */
+    fun add(session: SleepSession, synchronous: Boolean = false) {
         val updated = all().filterNot { it.sessionId == session.sessionId } + session
-        prefs.edit()
-            .putString(KEY_SESSIONS, json.encodeToString(listSerializer, updated))
-            .apply()
-        Log.i(TAG, "${updated.size} session(s) queued")
+        val editor = prefs.edit().putString(KEY_SESSIONS, json.encodeToString(listSerializer, updated))
+        if (synchronous) editor.commit() else editor.apply()
+        Log.i(TAG, "${updated.size} session(s) queued (synchronous=$synchronous)")
     }
 
     fun all(): List<SleepSession> {

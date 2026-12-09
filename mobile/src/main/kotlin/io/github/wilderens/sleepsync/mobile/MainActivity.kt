@@ -155,6 +155,42 @@ private fun ScheduleCard(
                 )
             }
 
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(R.string.label_silent_mode),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Switch(
+                    checked = schedule.silentModeEnabled,
+                    onCheckedChange = { onChange(schedule.copy(silentModeEnabled = it)) },
+                )
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = {
+                        pickTime(context, schedule.silentStartMinuteOfDay) {
+                            onChange(schedule.copy(silentStartMinuteOfDay = it))
+                        }
+                    },
+                ) {
+                    Text(stringResource(R.string.button_silent_start, schedule.silentStartLabel))
+                }
+                OutlinedButton(
+                    onClick = {
+                        pickTime(context, schedule.silentEndMinuteOfDay) {
+                            onChange(schedule.copy(silentEndMinuteOfDay = it))
+                        }
+                    },
+                ) {
+                    Text(stringResource(R.string.button_silent_end, schedule.silentEndLabel))
+                }
+            }
+
             Text(
                 text = stringResource(
                     if (synced) R.string.status_synced else R.string.status_not_synced,
@@ -190,17 +226,46 @@ private fun SessionCard(session: SleepSession) {
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
-                text = stringResource(R.string.session_duration, formatDuration(session.durationMs)),
+                text = stringResource(R.string.session_in_bed, formatDuration(session.durationMs)),
                 style = MaterialTheme.typography.bodyMedium,
             )
+            // Sessions from older builds carry stages instead of a verdict: for them "no sleep
+            // detected" would be wrong, so the sleep block is skipped and the stage bars are shown.
+            if (!session.hasStages && session.asleepMs > 0) {
+                Text(
+                    text = stringResource(R.string.session_asleep, formatDuration(session.asleepMs)),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                session.asleepStartUtcMs?.let { from ->
+                    session.asleepEndUtcMs?.let { to ->
+                        Text(
+                            text = stringResource(
+                                R.string.session_asleep_range,
+                                DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(from)),
+                                DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(to)),
+                            ),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                }
+            } else if (!session.hasStages) {
+                Text(
+                    text = stringResource(R.string.session_no_sleep),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
             session.avgHeartRate?.let {
                 Text(
                     text = stringResource(R.string.session_avg_pulse, it),
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }
-            StageBar(session)
-            Text(text = stageSummary(session), style = MaterialTheme.typography.bodySmall)
+            if (session.hasStages) {
+                // Only sessions recorded by older builds carry stages; they are shown as-is.
+                StageBar(session)
+                Text(text = stageSummary(session), style = MaterialTheme.typography.bodySmall)
+            }
         }
     }
 }

@@ -54,7 +54,7 @@ import java.time.LocalTime
 import java.util.Date
 import java.util.Locale
 
-private enum class TimeTarget { START, END }
+private enum class TimeTarget { START, END, SILENT_START, SILENT_END }
 
 private const val UI_TAG = "SleepAppUi"
 
@@ -92,6 +92,8 @@ fun WearApp() {
     val nextRun by TrackingState.nextRunMs.collectAsStateWithLifecycle()
     val charging by TrackingState.charging.collectAsStateWithLifecycle()
     val dndActive by TrackingState.dndActive.collectAsStateWithLifecycle()
+    val silentActive by TrackingState.silentModeActive.collectAsStateWithLifecycle()
+    val asleepNow by TrackingState.asleep.collectAsStateWithLifecycle()
 
     val grantedStatus = stringResource(R.string.status_permissions_granted)
     val missingStatus = stringResource(R.string.status_permissions_missing)
@@ -148,6 +150,30 @@ fun WearApp() {
                 timePickerType = TimePickerType.HoursMinutes24H,
             )
 
+            TimeTarget.SILENT_START -> TimePicker(
+                initialTime = LocalTime.of(
+                    schedule.silentStartMinuteOfDay / 60,
+                    schedule.silentStartMinuteOfDay % 60,
+                ),
+                onTimePicked = { time ->
+                    persist(schedule.copy(silentStartMinuteOfDay = time.hour * 60 + time.minute))
+                    pickerTarget = null
+                },
+                timePickerType = TimePickerType.HoursMinutes24H,
+            )
+
+            TimeTarget.SILENT_END -> TimePicker(
+                initialTime = LocalTime.of(
+                    schedule.silentEndMinuteOfDay / 60,
+                    schedule.silentEndMinuteOfDay % 60,
+                ),
+                onTimePicked = { time ->
+                    persist(schedule.copy(silentEndMinuteOfDay = time.hour * 60 + time.minute))
+                    pickerTarget = null
+                },
+                timePickerType = TimePickerType.HoursMinutes24H,
+            )
+
             null -> Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -168,6 +194,13 @@ fun WearApp() {
                 )
                 if (running) {
                     Text(
+                        text = stringResource(
+                            if (asleepNow) R.string.text_asleep else R.string.text_awake,
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        textAlign = TextAlign.Center,
+                    )
+                    Text(
                         text = stringResource(R.string.text_motion_pulse, motion, pulse),
                         style = MaterialTheme.typography.bodySmall,
                     )
@@ -181,6 +214,9 @@ fun WearApp() {
                 }
                 if (dndActive) {
                     Text(text = stringResource(R.string.text_dnd_active), style = MaterialTheme.typography.bodySmall)
+                }
+                if (silentActive) {
+                    Text(text = stringResource(R.string.text_silent_active), style = MaterialTheme.typography.bodySmall)
                 }
                 lastSync?.let {
                     Text(
@@ -252,6 +288,26 @@ fun WearApp() {
                             Text(stringResource(R.string.button_open_settings))
                         }
                     }
+                }
+
+                Text(text = stringResource(R.string.label_silent_mode), style = MaterialTheme.typography.bodySmall)
+                SwitchButton(
+                    checked = schedule.silentModeEnabled,
+                    onCheckedChange = { silentOn -> persist(schedule.copy(silentModeEnabled = silentOn)) },
+                    label = { Text(stringResource(R.string.label_switch_state)) },
+                )
+                Button(onClick = { pickerTarget = TimeTarget.SILENT_START }) {
+                    Text(stringResource(R.string.button_silent_start, schedule.silentStartLabel))
+                }
+                Button(onClick = { pickerTarget = TimeTarget.SILENT_END }) {
+                    Text(stringResource(R.string.button_silent_end, schedule.silentEndLabel))
+                }
+                if (schedule.silentModeEnabled) {
+                    Text(
+                        text = stringResource(R.string.hint_silent_mode),
+                        style = MaterialTheme.typography.bodySmall,
+                        textAlign = TextAlign.Center,
+                    )
                 }
 
                 Button(

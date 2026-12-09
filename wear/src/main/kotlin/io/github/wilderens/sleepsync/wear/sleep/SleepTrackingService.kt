@@ -48,6 +48,7 @@ class SleepTrackingService : LifecycleService() {
     private var collector: SensorCollector? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var sessionStartedAt = 0L
+    private var lastAsleep = false
     private var motionCount = 0
     private var pulseCount = 0
     private var powerReceiverRegistered = false
@@ -69,6 +70,8 @@ class SleepTrackingService : LifecycleService() {
     private val chargeGuard = object : Runnable {
         override fun run() {
             if (!TrackingState.running.value) return
+            detector?.poll(System.currentTimeMillis())
+            syncDndWithDetection()
             if (ChargingState.isCharging(this@SleepTrackingService)) {
                 TrackingState.charging.value = true
                 Log.i(TAG, "Watch is charging — finishing the session (periodic check)")
@@ -141,6 +144,7 @@ class SleepTrackingService : LifecycleService() {
 
         val newDetector = SleepDetector()
         detector = newDetector
+        lastAsleep = false
         motionCount = 0
         pulseCount = 0
         sessionStartedAt = System.currentTimeMillis()
@@ -151,6 +155,12 @@ class SleepTrackingService : LifecycleService() {
                 newDetector.addMotion(ts, magnitude)
                 motionCount++
                 if (motionCount % 300 == 0) TrackingState.motionSamples.value = motionCount
+                if (newDetector.asleep != lastAsleep) {
+                    lastAsleep = newDetector.asleep
+                    TrackingState.asleep.value = lastAsleep
+                    Log.i(TAG, "Sleep state changed: asleep=$lastAsleep (asleep so far ${newDetector.asleepTotalMs / 1000}s)")
+                    syncDndWithDetection()
+                }
             },
             onPulse = { ts, bpm ->
                 newDetector.addPulse(ts, bpm)
@@ -164,7 +174,9 @@ class SleepTrackingService : LifecycleService() {
 
         acquireWakeLock()
         registerPowerReceiver()
-        applyDndPolicy()
+        TrackingState.asleep.value = false
+        // DND is not applied here on purpose: it belongs to detected sleep, not to the schedule.
+        syncDndWithDetection()
 
         TrackingState.running.value = true
         TrackingState.startedAtMs.value = sessionStartedAt
@@ -179,16 +191,25 @@ class SleepTrackingService : LifecycleService() {
         Log.i(TAG, "Tracking started (auto=$auto), accelerometer=$started, heartRate=${newCollector.hasHeartRate}")
     }
 
-    private fun applyDndPolicy() {
-        val schedule = SleepScheduleStore(this).load()
+    /**
+     * Turns Do not disturb on only while the detector is confident the wearer is asleep, and
+     * restores the previous filter as soon as waking is confirmed or tracking stops.
+     */
+    private fun syncDndWithDetection() {
         val dnd = DndController(this)
-        TrackingState.dndActive.value = if (schedule.dndWhileSleeping) {
-            dnd.enable()
+        val schedule = SleepScheduleStore(this).load()
+        val asleep = detector?.asleep == true
+        val shouldBeOn = schedule.dndWhileSleeping && asleep
+        if (shouldBeOn && !dnd.isApplied()) {
+            TrackingState.dndActive.value = dnd.enable()
+            Log.i(TAG, "DND during sleep: ${TrackingState.dndActive.value} (sleep detected)")
+        } else if (!shouldBeOn && dnd.isApplied()) {
+            dnd.restore()
+            TrackingState.dndActive.value = false
+            Log.i(TAG, "DND restored: ${if (asleep) "switch is off" else "waking detected"}")
         } else {
-            if (dnd.isApplied()) dnd.restore()
-            false
+            TrackingState.dndActive.value = dnd.isApplied()
         }
-        Log.i(TAG, "DND during sleep: ${TrackingState.dndActive.value}")
     }
 
     private fun stopTracking(reason: String? = null) {
@@ -233,7 +254,7 @@ class SleepTrackingService : LifecycleService() {
         Log.i(
             TAG,
             "Session ${session.sessionId}: motion=${detector.motionCount()}, pulse=${detector.pulseCount()}, " +
-                "segments=${session.segments.size}",
+                "asleep=${session.asleepMs / 60_000} min of ${session.durationMs / 60_000} min",
         )
         val queue = PendingQueue(this)
         queue.add(session)
@@ -354,7 +375,8 @@ class SleepTrackingService : LifecycleService() {
             val endMs = System.currentTimeMillis()
             if (endMs - sessionStartedAt >= MIN_SESSION_MS) {
                 val snapshot = activeDetector.buildSession(UUID.randomUUID().toString(), sessionStartedAt, endMs)
-                PendingQueue(this).add(snapshot)
+                // The process is going away: write synchronously, apply() would be lost.
+                PendingQueue(this).add(snapshot, synchronous = true)
                 TrackingState.pendingSessions.value = PendingQueue(this).size()
                 Log.i(TAG, "onDestroy: partial session saved ${snapshot.sessionId}")
             }

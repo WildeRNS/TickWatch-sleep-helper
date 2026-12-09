@@ -25,15 +25,22 @@
     <!-- UI -->
     <string name="label_auto_sleep">Auto sleep</string>
     <string name="label_switch_state">On / off</string>
-    <string name="label_dnd">Do not disturb</string>
+    <string name="label_dnd">Do not disturb while asleep</string>
+    <string name="label_silent_mode">Vibrate mode by schedule</string>
     <string name="text_motion_pulse">motion: %1$d · pulse: %2$d</string>
     <string name="text_charging">On charger — recording disabled</string>
     <string name="text_dnd_active">Do not disturb: on</string>
+    <string name="text_silent_active">Vibrate mode: on</string>
+    <string name="text_asleep">Asleep — DND follows</string>
+    <string name="text_awake">Awake — waiting for sleep</string>
     <string name="text_sync">Sync: %1$s</string>
     <string name="text_pending_sessions">Queued sessions: %1$d</string>
     <string name="text_start_at">Start %1$s</string>
     <string name="button_start_time">Start: %1$s</string>
     <string name="button_end_time">End: %1$s</string>
+    <string name="button_silent_start">Silent from: %1$s</string>
+    <string name="button_silent_end">Silent until: %1$s</string>
+    <string name="hint_silent_mode">Switches the watch to vibrate inside this window, independently of sleep detection. Needs notification policy access.</string>
     <string name="button_start_sleep">Start sleep</string>
     <string name="button_stop">Stop</string>
     <string name="button_retry_send">Retry sending</string>

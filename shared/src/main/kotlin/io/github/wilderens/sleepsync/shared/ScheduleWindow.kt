@@ -46,4 +46,18 @@ object ScheduleWindow {
     fun minutesUntilWindowEnd(schedule: SleepSchedule, nowMinuteOfDay: Int): Int =
         if (!isWithin(schedule, nowMinuteOfDay)) 0
         else minutesUntil(nowMinuteOfDay, schedule.endMinuteOfDay)
+
+    /** Whether [minuteOfDay] is inside the separate silent-mode window. */
+    fun isWithinSilent(schedule: SleepSchedule, minuteOfDay: Int): Boolean =
+        isWithin(schedule.silentStartMinuteOfDay, schedule.silentEndMinuteOfDay, minuteOfDay)
+
+    /** Minutes until the silent window starts; 0 if it is already active. */
+    fun minutesUntilSilentStart(schedule: SleepSchedule, nowMinuteOfDay: Int): Int =
+        if (isWithinSilent(schedule, nowMinuteOfDay)) 0
+        else minutesUntil(nowMinuteOfDay, schedule.silentStartMinuteOfDay)
+
+    /** Minutes until the silent window ends; 0 if it is not active. */
+    fun minutesUntilSilentEnd(schedule: SleepSchedule, nowMinuteOfDay: Int): Int =
+        if (!isWithinSilent(schedule, nowMinuteOfDay)) 0
+        else minutesUntil(nowMinuteOfDay, schedule.silentEndMinuteOfDay)
 }

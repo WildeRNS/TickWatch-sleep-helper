@@ -22,6 +22,16 @@ class ScheduleReceiver : BroadcastReceiver() {
         when (action) {
             SleepScheduler.ACTION_ALARM_START -> handleStart(context)
             SleepScheduler.ACTION_ALARM_STOP -> SleepTrackingService.stopAuto(context)
+
+            SleepScheduler.ACTION_ALARM_SILENT_START -> {
+                SilentModeController(context).apply()
+                SleepScheduler(context).applyCurrentState()
+            }
+
+            SleepScheduler.ACTION_ALARM_SILENT_STOP -> {
+                SilentModeController(context).restore()
+                SleepScheduler(context).applyCurrentState()
+            }
             Intent.ACTION_BOOT_COMPLETED,
             Intent.ACTION_TIME_CHANGED,
             Intent.ACTION_TIMEZONE_CHANGED,

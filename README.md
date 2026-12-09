@@ -11,7 +11,8 @@ Sleep tracking on Wear OS (TicWatch Pro 5) with sessions delivered to the phone.
 Two apps in one Gradle project:
 
 - `:wear` — Wear OS app for the **TicWatch Pro 5** (Android 13, API 33). Reads the accelerometer and
-  heart-rate sensor, classifies sleep stages on the watch, sends the finished session to the phone.
+  heart-rate sensor, decides whether the wearer is asleep (no stage classification), sends the
+  finished session to the phone.
 - `:mobile` — phone app (verified on Android 15 / LineageOS 22.2). Receives sessions over the
   Wearable Data Layer and shows sleep history.
 - `:shared` — shared models and the wire contract: sessions (`/sleep/session`) and the schedule
@@ -24,21 +25,25 @@ Two apps in one Gradle project:
 2. `SensorCollector` listens to the accelerometer continuously (`SENSOR_DELAY_NORMAL`, ~5 Hz) and to
    the heart-rate sensor in **60 s windows every 5 minutes** — continuous PPG drains the battery
    overnight, and one window per 5-minute epoch is enough for a heart-rate estimate.
-3. `SleepDetector` (plain Kotlin, no Android API) splits the night into 5-minute epochs and
-   classifies them:
-   | Condition | Stage |
+3. `SleepDetector` (plain Kotlin, no Android API) answers one question — *asleep or not* — once per
+   closed 1-minute slice:
+
+   | Condition | Verdict |
    |---|---|
-   | movement std ≥ 0.30 m/s² | AWAKE |
-   | movement std < 0.10 and heart rate ≤ session median − 5 | DEEP |
-   | movement std < 0.10 and heart-rate std ≥ 4 | REM |
-   | movement std < 0.15 | LIGHT |
-4. After **Stop**, a `SleepSession` (segments, heart rate, movement) is built and put into
-   `PendingQueue` (SharedPreferences). `SleepSender` then sends it through `MessageClient` to every
-   connected node. If the phone is away, the session stays queued and **Retry sending** delivers it
-   later.
+   | 10 minutes of continuous quiet (movement std < 0.30 m/s²) | sleep confirmed, onset = start of that quiet stretch |
+   | 3 minutes of continuous movement | awake again; shorter stirrings do not split the night |
+   | a slice without samples (doze, sensor hiccup) | counts as quiet — an unmoving watch is not evidence of being awake |
+
+   Stages are deliberately not reported: wrist accelerometer data cannot honestly support them, and
+   "did I sleep, and for how long" is the question the app answers.
+4. After **Stop**, a `SleepSession` is built (start/end, detected sleep bounds, total sleep time,
+   heart rate) and put into `PendingQueue` (SharedPreferences). `SleepSender` then sends it through
+   `MessageClient` to every connected node. If the phone is away, the session stays queued and
+   **Retry sending** delivers it later.
 5. On the phone, `SleepWearListenerService` (a system-bound `WearableListenerService`) receives the
    JSON, `SleepRepository` stores it in `filesDir/sleep_sessions.json`, and a Compose screen shows
-   duration, average heart rate and the stage breakdown.
+   time in bed, detected sleep time with its start/end, and average heart rate. Sessions recorded by
+   older builds still carry stages and are shown with their stage bars.
 
 Sessions shorter than 10 minutes are not stored (protection against accidental taps).
 
@@ -56,8 +61,10 @@ Sessions shorter than 10 minutes are not stored (protection against accidental t
 - **Charging is a hard block.** Tracking does not start while the watch charges; if the charger is
   plugged in mid-session, the session is finished and sent right away. Removing the watch from the
   charger re-evaluates the schedule.
-- **Do not disturb.** If DND is enabled in the schedule, the service sets
-  `INTERRUPTION_FILTER_NONE` at session start and restores the previous filter afterwards.
+- **Do not disturb follows detected sleep, not the clock.** The switch in the schedule means "turn
+  DND on when sleep is detected": the service keeps DND off at the scheduled start and enables
+  `INTERRUPTION_FILTER_NONE` only after `SleepDetector` confirms sleep (~10 minutes of quiet). Waking
+  up, stopping the session or leaving the window restores the previous filter.
   This needs the notification-policy access (`ACCESS_NOTIFICATION_POLICY`), and **Wear OS has no
   settings screen for it** — `Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS` resolves to
   nothing on the watch. Grant it over adb:
@@ -66,10 +73,20 @@ Sessions shorter than 10 minutes are not stored (protection against accidental t
   adb shell cmd notification allow_dnd io.github.wilderens.sleepsync
   ```
 
+  The same access is needed by the silent-mode window (see below).
+
   Writing `settings put secure enabled_notification_policy_access_packages <pkg>` is **not** enough:
   the list looks correct but `isNotificationPolicyAccessGranted` keeps returning false, and the app
   silently cannot switch DND. When access is missing the watch UI explains this instead of showing a
   button that cannot work; the app re-checks the permission on every resume.
+
+- **Silent mode on its own schedule.** A separate switch with its own window (default 21:00 → 09:00,
+  independent of the tracking window — sleep tracking may end at 08:00 while the watch stays quiet
+  until 09:00). Inside the window the ringer goes to `RINGER_MODE_VIBRATE`; when the window ends the
+  mode the user had before is restored. If the watch is *already* in vibrate or silent mode the app
+  changes nothing and claims nothing, so the user's own choice is never overwritten. Implemented as
+  `SilentModeStateMachine` (unit-tested) plus a thin `SilentModeController` wrapper, with its own
+  pair of alarms.
 
 ## Toolchain
 
@@ -130,8 +147,15 @@ device at the same time.
   `SharedPreferences` and restored on the next app start.
 - The schedule fires to the minute; aggressive power management (Mobvoi) may delay the alarm by a
   few minutes.
-- Sleep stages are a **heuristic** based on movement and heart rate, not a medical device. Accuracy
-  depends on how the watch sits on the wrist.
+- Sleep detection is a **heuristic** based on wrist movement, not a medical device, and it reports
+  the fact and duration of sleep — not stages.
+- **There is no system sleep API to read on this firmware.** Checked on the watch:
+  `com.google.android.gms` exposes no sleep service or module (no Sleep API), Health Services has no
+  sleep API, and Mobvoi keeps its own sleep data behind signature-protected providers
+  (`com.mobvoi.ticwear.steps`, `com.mobvoi.heartrate.db.provider`, `com.mobvoi.fitness.db.provider`
+  — none for sleep). Google Fit on Wear has no provider either and its API needs OAuth + cloud.
+- Sleep is confirmed after ~10 minutes of quiet, so a session needs that long before it reports sleep;
+  a restless night can legitimately report no sleep at all.
 - Real sleep data can only be collected on a physical watch: the Wear OS emulator has no
   accelerometer or PPG (the project does not use the emulator).
 - The TicWatch Pro 5 reports heart rate in chunks, so `avgHeartRate` is an average over windows, not

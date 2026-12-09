@@ -25,15 +25,22 @@
     <!-- UI -->
     <string name="label_auto_sleep">Автоматичний сон</string>
     <string name="label_switch_state">Увімкнено / вимкнено</string>
-    <string name="label_dnd">Не турбувати</string>
+    <string name="label_dnd">Не турбувати, коли виявлено сон</string>
+    <string name="label_silent_mode">Беззвучний режим за розкладом</string>
     <string name="text_motion_pulse">рух: %1$d · пульс: %2$d</string>
     <string name="text_charging">На зарядці — запис вимкнено</string>
     <string name="text_dnd_active">Не турбувати: увімкнено</string>
+    <string name="text_silent_active">Беззвучний режим: увімкнено</string>
+    <string name="text_asleep">Сон — DND увімкнеться</string>
+    <string name="text_awake">Не спить — чекаю на сон</string>
     <string name="text_sync">Синхро: %1$s</string>
     <string name="text_pending_sessions">У черзі сесій: %1$d</string>
     <string name="text_start_at">Старт %1$s</string>
     <string name="button_start_time">Початок: %1$s</string>
     <string name="button_end_time">Кінець: %1$s</string>
+    <string name="button_silent_start">Беззвучно з: %1$s</string>
+    <string name="button_silent_end">Беззвучно до: %1$s</string>
+    <string name="hint_silent_mode">Перемикає годинник у режим вібрації в цьому вікні, незалежно від визначення сну. Потрібен доступ до політики сповіщень.</string>
     <string name="button_start_sleep">Почати сон</string>
     <string name="button_stop">Зупинити</string>
     <string name="button_retry_send">Повторити відправку</string>

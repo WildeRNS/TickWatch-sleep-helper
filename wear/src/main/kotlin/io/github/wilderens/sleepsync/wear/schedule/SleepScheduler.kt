@@ -14,7 +14,7 @@ import io.github.wilderens.sleepsync.wear.dnd.DndController
 import java.util.Calendar
 
 /**
- * Schedules the automatic start and stop of tracking.
+ * Schedules the automatic start and stop of tracking, and the separate silent-mode window.
  *
  * The start goes through an alarm rather than straight from the receiver: Android 12+ forbids
  * starting a foreground service from the background, while an exact alarm firing grants the
@@ -28,16 +28,24 @@ class SleepScheduler(private val context: Context) {
     private val alarmManager = context.getSystemService(AlarmManager::class.java)
     private val store = SleepScheduleStore(context)
 
-    /** Recompute both alarms for the current schedule, time and charging state. */
+    /** Recompute all alarms for the current schedule, time and charging state. */
     fun applyCurrentState() {
         val schedule = store.load()
         TrackingState.schedule.value = schedule
-        cancelAlarm(RC_START)
-        cancelAlarm(RC_STOP)
+        cancelAlarm(ACTION_ALARM_START, RC_START)
+        cancelAlarm(ACTION_ALARM_STOP, RC_STOP)
+        cancelAlarm(ACTION_ALARM_SILENT_START, RC_SILENT_START)
+        cancelAlarm(ACTION_ALARM_SILENT_STOP, RC_SILENT_STOP)
 
+        applyTrackingWindow(schedule)
+        applySilentWindow(schedule)
+    }
+
+    private fun applyTrackingWindow(schedule: SleepSchedule) {
         val dnd = DndController(context)
         if (!schedule.enabled) {
             if (dnd.isApplied()) dnd.restore()
+            TrackingState.dndActive.value = false
             TrackingState.nextRunMs.value = null
             Log.i(TAG, "Auto tracking is off")
             return
@@ -58,13 +66,40 @@ class SleepScheduler(private val context: Context) {
                 scheduleAlarm(ACTION_ALARM_START, RC_START, 0)
             }
         } else {
+            // DND belongs to detected sleep, not to the schedule: outside the window nothing sleeps.
             if (dnd.isApplied()) dnd.restore()
+            TrackingState.dndActive.value = false
             val toStart = ScheduleWindow.minutesUntilWindowStart(schedule, nowMinute)
             scheduleAlarm(ACTION_ALARM_START, RC_START, toStart)
             TrackingState.nextRunMs.value = System.currentTimeMillis() + toStart * MINUTE_MS
             TrackingState.status.value =
                 context.getString(R.string.status_next_start, schedule.startLabel)
             Log.i(TAG, "Next start in $toStart min")
+        }
+    }
+
+    private fun applySilentWindow(schedule: SleepSchedule) {
+        val silent = SilentModeController(context)
+        if (!schedule.silentModeEnabled) {
+            if (silent.isApplied()) silent.restore()
+            TrackingState.silentModeActive.value = false
+            Log.i(TAG, "Silent mode schedule is off")
+            return
+        }
+        val nowMinute = currentMinuteOfDay()
+        if (ScheduleWindow.isWithinSilent(schedule, nowMinute)) {
+            val toEnd = ScheduleWindow.minutesUntilSilentEnd(schedule, nowMinute)
+            if (toEnd > 0) scheduleAlarm(ACTION_ALARM_SILENT_STOP, RC_SILENT_STOP, toEnd)
+            val active = silent.apply() || silent.isApplied()
+            TrackingState.silentModeActive.value = active
+            Log.i(TAG, "Silent mode window is open (${schedule.silentStartLabel}-${schedule.silentEndLabel}), active=$active, " +
+                "ends in $toEnd min")
+        } else {
+            if (silent.isApplied()) silent.restore()
+            TrackingState.silentModeActive.value = false
+            val toStart = ScheduleWindow.minutesUntilSilentStart(schedule, nowMinute)
+            scheduleAlarm(ACTION_ALARM_SILENT_START, RC_SILENT_START, toStart)
+            Log.i(TAG, "Next silent mode start in $toStart min")
         }
     }
 
@@ -82,8 +117,7 @@ class SleepScheduler(private val context: Context) {
         }.onFailure { Log.e(TAG, "Failed to schedule alarm $action", it) }
     }
 
-    private fun cancelAlarm(requestCode: Int) {
-        val action = if (requestCode == RC_START) ACTION_ALARM_START else ACTION_ALARM_STOP
+    private fun cancelAlarm(action: String, requestCode: Int) {
         alarmManager?.cancel(pendingIntent(action, requestCode))
     }
 
@@ -100,9 +134,13 @@ class SleepScheduler(private val context: Context) {
     companion object {
         const val ACTION_ALARM_START = "io.github.wilderens.sleepsync.wear.ALARM_START"
         const val ACTION_ALARM_STOP = "io.github.wilderens.sleepsync.wear.ALARM_STOP"
+        const val ACTION_ALARM_SILENT_START = "io.github.wilderens.sleepsync.wear.ALARM_SILENT_START"
+        const val ACTION_ALARM_SILENT_STOP = "io.github.wilderens.sleepsync.wear.ALARM_SILENT_STOP"
 
         private const val RC_START = 1001
         private const val RC_STOP = 1002
+        private const val RC_SILENT_START = 1003
+        private const val RC_SILENT_STOP = 1004
         private const val MINUTE_MS = 60_000L
 
         /** Minimal delay so an alarm scheduled "now" cannot fire before the receiver is registered. */

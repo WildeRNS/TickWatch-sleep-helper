@@ -23,4 +23,8 @@ object TrackingState {
     val charging = MutableStateFlow(false)
     val nextRunMs = MutableStateFlow<Long?>(null)
     val dndActive = MutableStateFlow(false)
+    val silentModeActive = MutableStateFlow(false)
+
+    /** Live verdict of the sleep detector, mirrored for the UI. */
+    val asleep = MutableStateFlow(false)
 }
