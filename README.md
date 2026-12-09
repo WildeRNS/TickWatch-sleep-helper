@@ -157,10 +157,10 @@ device at the same time.
 - Sleep is confirmed after ~10 minutes of quiet, so a session needs that long before it reports sleep;
   a restless night can legitimately report no sleep at all. Sitting still for 10 minutes inside the
   window also counts as sleep — wrist movement cannot tell a sofa from a bed.
-- The silent-mode ringer switch is covered by unit tests for the state machine (apply, idempotency,
-  restore, "already quiet → hands off"); the `AudioManager` call itself was not exercised on the watch
-  because it was already in vibrate mode and there is no adb command to change it
-  (`settings put global mode_ringer` does not move `AudioManager`, `cmd audio` has no setter).
+- The silent-mode window is verified in both directions on the watch (see the table above). Note that
+  it cannot be driven from adb for testing: `settings put global mode_ringer` writes the setting
+  without moving `AudioManager`, and `cmd audio` has no setter — the watch has to be in ringing mode
+  for the switch to have anything to do.
 - Real sleep data can only be collected on a physical watch: the Wear OS emulator has no
   accelerometer or PPG (the project does not use the emulator).
 - The TicWatch Pro 5 reports heart rate in chunks, so `avgHeartRate` is an average over windows, not
@@ -189,7 +189,9 @@ device at the same time.
 | DND is not schedule-driven | window open from 21:00, detector reporting awake at 22:22 → `zen_mode` stayed 0 |
 | Manual stop inside the window | `DND restored to filter 1`, `zen_mode` = 0, `Auto start suppressed: stopped manually in this window`, service not restarted |
 | Session without stages | 22:22–22:35, `asleep=4 min of 13 min`, `segments=0`, `SleepSender: … sent to Yura: 38591`, phone stored 4 sessions with `asleepStartUtcMs/asleepMs` |
-| Silent mode window | `Silent mode window is open (22:07-22:13), active=false` — the watch was already in vibrate, so the app correctly refused to claim/restore it; alarms rescheduled |
+| Silent mode switch (22:51) | ringer `NORMAL → VIBRATE`: `Vibrate mode active=true`, `mode (external) = VIBRATE`, window `22:50-22:52` |
+| Silent mode restore (22:52) | the window-end alarm restored it: `Ringer mode restore requested`, `mode (external) = NORMAL` |
+| Silent mode, already quiet | `active=false` with the watch in vibrate — the app correctly refused to claim/restore a mode it did not set |
 | Schedule sync | phone → watch: `ScheduleListener: Schedule received from the phone` → alarms recomputed; watch → phone: `ScheduleSync: Schedule sent to Yura`, UI shows "Synced with the watch" |
 
 The first full night is in progress (session started 22:39 after the detection tests). Everything up
