@@ -1,8 +1,9 @@
 package com.hermes.sleepsync.wear
 
+import com.hermes.sleepsync.shared.SleepSchedule
 import kotlinx.coroutines.flow.MutableStateFlow
 
-/** Стан трекінгу, який ділять сервіс і UI (один процес на годиннику). */
+/** Стан трекінгу й налаштувань, який ділять сервіс і UI (один процес на годиннику). */
 object TrackingState {
     val running = MutableStateFlow(false)
     val startedAtMs = MutableStateFlow<Long?>(null)
@@ -11,4 +12,10 @@ object TrackingState {
     val status = MutableStateFlow("Готово до запуску")
     val lastSyncMs = MutableStateFlow<Long?>(null)
     val pendingSessions = MutableStateFlow(0)
+
+    /** Дзеркало розкладу для UI; джерело істини — [com.hermes.sleepsync.wear.schedule.SleepScheduleStore]. */
+    val schedule = MutableStateFlow(SleepSchedule())
+    val charging = MutableStateFlow(false)
+    val nextRunMs = MutableStateFlow<Long?>(null)
+    val dndActive = MutableStateFlow(false)
 }

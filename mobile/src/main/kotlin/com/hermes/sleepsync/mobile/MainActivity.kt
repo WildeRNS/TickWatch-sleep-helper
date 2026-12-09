@@ -1,5 +1,7 @@
 package com.hermes.sleepsync.mobile
 
+import android.app.TimePickerDialog
+import android.content.Context
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -18,20 +20,27 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.hermes.sleepsync.mobile.data.SettingsRepository
 import com.hermes.sleepsync.mobile.data.SleepRepository
+import com.hermes.sleepsync.shared.SleepSchedule
 import com.hermes.sleepsync.shared.SleepSession
 import com.hermes.sleepsync.shared.SleepStage
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -48,42 +57,125 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun MobileApp() {
     val context = LocalContext.current
-    val repository = SleepRepository.get(context)
-    val sessions by repository.sessions.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    val sessionsRepository = SleepRepository.get(context)
+    val settings = SettingsRepository.get(context)
+
+    val sessions by sessionsRepository.sessions.collectAsStateWithLifecycle()
+    val schedule by settings.schedule.collectAsStateWithLifecycle()
+    val synced by settings.synced.collectAsStateWithLifecycle()
+
+    fun persist(updated: SleepSchedule) {
+        settings.updateLocal(updated)
+        scope.launch { settings.push() }
+    }
+
+    LaunchedEffect(Unit) {
+        settings.request()
+    }
 
     Scaffold(
-        topBar = { TopAppBar(title = { Text("Сон з годинника") }) },
+        topBar = { TopAppBar(title = { Text("TicWatch sleep helper") }) },
     ) { innerPadding ->
-        if (sessions.isEmpty()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-                    .padding(24.dp),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text("Даних ще немає", style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "Запусти трекінг на годиннику TicWatch і зупини його вранці — " +
-                        "сесія прийде сюди автоматично.",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item { ScheduleCard(schedule, synced, ::persist) }
+
+            if (sessions.isEmpty()) {
+                item { EmptyHint() }
+            } else {
                 items(sessions, key = { it.sessionId }) { session ->
                     SessionCard(session)
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ScheduleCard(
+    schedule: SleepSchedule,
+    synced: Boolean,
+    onChange: (SleepSchedule) -> Unit,
+) {
+    val context = LocalContext.current
+
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                text = "Автоматичне відслідковування",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Відслідковувати сон за розкладом", style = MaterialTheme.typography.bodyMedium)
+                Switch(
+                    checked = schedule.enabled,
+                    onCheckedChange = { onChange(schedule.copy(enabled = it)) },
+                )
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { pickTime(context, schedule.startMinuteOfDay) { onChange(schedule.copy(startMinuteOfDay = it)) } },
+                ) {
+                    Text("Початок ${schedule.startLabel}")
+                }
+                OutlinedButton(
+                    onClick = { pickTime(context, schedule.endMinuteOfDay) { onChange(schedule.copy(endMinuteOfDay = it)) } },
+                ) {
+                    Text("Кінець ${schedule.endLabel}")
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Не турбувати під час сну", style = MaterialTheme.typography.bodyMedium)
+                Switch(
+                    checked = schedule.dndWhileSleeping,
+                    onCheckedChange = { onChange(schedule.copy(dndWhileSleeping = it)) },
+                )
+            }
+
+            Text(
+                text = if (synced) {
+                    "Синхронізовано з годинником"
+                } else {
+                    "Годинник недоступний — зміни застосуються, коли він буде в мережі"
+                },
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+    }
+}
+
+@Composable
+private fun EmptyHint() {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text("Даних ще немає", style = MaterialTheme.typography.titleMedium)
+        Text(
+            "Запусти трекінг на годиннику TicWatch або увімкни автоматичний режим — сесія прийде сюди сама.",
+            style = MaterialTheme.typography.bodyMedium,
+        )
     }
 }
 
@@ -104,12 +196,7 @@ private fun SessionCard(session: SleepSession) {
                 Text("Середній пульс: $it уд/хв", style = MaterialTheme.typography.bodyMedium)
             }
             StageBar(session)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = stageSummary(session),
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
+            Text(text = stageSummary(session), style = MaterialTheme.typography.bodySmall)
         }
     }
 }
@@ -136,6 +223,17 @@ private fun StageBar(session: SleepSession) {
             }
         }
     }
+}
+
+/** Системний діалог вибору часу: стабільний API, без зайвих залежностей. */
+private fun pickTime(context: Context, minuteOfDay: Int, onPick: (Int) -> Unit) {
+    TimePickerDialog(
+        context,
+        { _, hour, minute -> onPick(hour * 60 + minute) },
+        minuteOfDay / 60,
+        minuteOfDay % 60,
+        true,
+    ).show()
 }
 
 private fun stageLabel(stage: SleepStage): String = when (stage) {
