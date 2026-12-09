@@ -47,6 +47,11 @@ object ScheduleWindow {
         if (!isWithin(schedule, nowMinuteOfDay)) 0
         else minutesUntil(nowMinuteOfDay, schedule.endMinuteOfDay)
 
+    /** Minutes elapsed since the current tracking window started; 0 when it is not active. */
+    fun minutesSinceWindowStart(schedule: SleepSchedule, nowMinuteOfDay: Int): Int =
+        if (!isWithin(schedule, nowMinuteOfDay)) 0
+        else normalize(nowMinuteOfDay - schedule.startMinuteOfDay)
+
     /** Whether [minuteOfDay] is inside the separate silent-mode window. */
     fun isWithinSilent(schedule: SleepSchedule, minuteOfDay: Int): Boolean =
         isWithin(schedule.silentStartMinuteOfDay, schedule.silentEndMinuteOfDay, minuteOfDay)

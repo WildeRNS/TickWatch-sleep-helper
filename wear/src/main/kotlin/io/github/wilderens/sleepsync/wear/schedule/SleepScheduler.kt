@@ -62,10 +62,23 @@ class SleepScheduler(private val context: Context) {
                 TrackingState.status.value = context.getString(R.string.status_charging_refused)
                 Log.i(TAG, "Window is open, but the watch is charging")
             } else if (!TrackingState.running.value) {
-                // Starting "now" through an alarm is what grants the foreground-service exemption.
-                scheduleAlarm(ACTION_ALARM_START, RC_START, 0)
+                val stopState = StopState(context)
+                val stoppedAt = stopState.manualStopAtMs()
+                val sinceStartMs = ScheduleWindow.minutesSinceWindowStart(schedule, nowMinute) * MINUTE_MS
+                val stoppedThisWindow = stoppedAt != null && stoppedAt >= System.currentTimeMillis() - sinceStartMs
+                if (stoppedThisWindow) {
+                    // The user stopped it on purpose: do not resurrect the session until the window ends.
+                    Log.i(TAG, "Auto start suppressed: stopped manually in this window")
+                    TrackingState.status.value =
+                        context.getString(R.string.status_manual_stop, schedule.startLabel)
+                } else {
+                    // Starting "now" through an alarm is what grants the foreground-service exemption.
+                    scheduleAlarm(ACTION_ALARM_START, RC_START, 0)
+                }
             }
         } else {
+            // A manual stop only covers the window it happened in.
+            StopState(context).clear()
             // DND belongs to detected sleep, not to the schedule: outside the window nothing sleeps.
             if (dnd.isApplied()) dnd.restore()
             TrackingState.dndActive.value = false

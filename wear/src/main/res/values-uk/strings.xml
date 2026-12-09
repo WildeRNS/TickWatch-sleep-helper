@@ -12,6 +12,7 @@
     <string name="status_sent">Надіслано</string>
     <string name="status_queued">У черзі — повторю пізніше</string>
     <string name="status_stopped">Зупинено</string>
+    <string name="status_manual_stop">Зупинено вручну — автозапуск відновиться о %1$s</string>
     <string name="status_permissions_granted">Дозволи надано</string>
     <string name="status_permissions_missing">Без BODY_SENSORS пульс недоступний</string>
     <string name="status_charging_refused">Годинник на зарядці — трекінг не запущено</string>

@@ -24,6 +24,7 @@ import io.github.wilderens.sleepsync.wear.dnd.DndController
 import io.github.wilderens.sleepsync.wear.schedule.ChargingState
 import io.github.wilderens.sleepsync.wear.schedule.SleepScheduleStore
 import io.github.wilderens.sleepsync.wear.schedule.SleepScheduler
+import io.github.wilderens.sleepsync.wear.schedule.StopState
 import io.github.wilderens.sleepsync.wear.sync.PendingQueue
 import io.github.wilderens.sleepsync.wear.sync.SleepSender
 import kotlinx.coroutines.CoroutineScope
@@ -131,6 +132,7 @@ class SleepTrackingService : LifecycleService() {
 
     private fun startTracking(auto: Boolean) {
         if (TrackingState.running.value) return
+        if (!auto) StopState(this).clear()
         attachForeground()
 
         if (ChargingState.isCharging(this)) {
@@ -213,6 +215,9 @@ class SleepTrackingService : LifecycleService() {
     }
 
     private fun stopTracking(reason: String? = null) {
+        // A stop without a reason comes from the UI: remember it so the schedule does not restart
+        // tracking immediately inside the same window.
+        if (reason == null) StopState(this).markManualStop()
         val activeDetector = detector
         val wasRunning = TrackingState.running.value
         mainHandler.removeCallbacks(chargeGuard)

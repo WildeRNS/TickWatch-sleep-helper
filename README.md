@@ -155,7 +155,12 @@ device at the same time.
   (`com.mobvoi.ticwear.steps`, `com.mobvoi.heartrate.db.provider`, `com.mobvoi.fitness.db.provider`
   — none for sleep). Google Fit on Wear has no provider either and its API needs OAuth + cloud.
 - Sleep is confirmed after ~10 minutes of quiet, so a session needs that long before it reports sleep;
-  a restless night can legitimately report no sleep at all.
+  a restless night can legitimately report no sleep at all. Sitting still for 10 minutes inside the
+  window also counts as sleep — wrist movement cannot tell a sofa from a bed.
+- The silent-mode ringer switch is covered by unit tests for the state machine (apply, idempotency,
+  restore, "already quiet → hands off"); the `AudioManager` call itself was not exercised on the watch
+  because it was already in vibrate mode and there is no adb command to change it
+  (`settings put global mode_ringer` does not move `AudioManager`, `cmd audio` has no setter).
 - Real sleep data can only be collected on a physical watch: the Wear OS emulator has no
   accelerometer or PPG (the project does not use the emulator).
 - The TicWatch Pro 5 reports heart rate in chunks, so `avgHeartRate` is an average over windows, not
@@ -180,11 +185,17 @@ device at the same time.
 | Auto stop | STOP alarm at 13:22:20 (`exactAllowReason=permission`); session 13:11–13:22 (180 heart-rate samples) delivered: `SleepRepository: Stored session ededebb4…, 3 total` |
 | DND during sleep | `settings get global zen_mode` = 2 during the session, 0 after auto stop |
 | Charging block | `plugged=1, status=3` → "Window is open, but the watch is charging", service did not start; mid-session `ACTION_POWER_CONNECTED` → session finished, no restart |
+| Sleep detection (2026-12-09 22:32) | `Sleep state changed: asleep=true` after 10 min of quiet, then `DND during sleep: true`, `settings get global zen_mode` = 2 |
+| DND is not schedule-driven | window open from 21:00, detector reporting awake at 22:22 → `zen_mode` stayed 0 |
+| Manual stop inside the window | `DND restored to filter 1`, `zen_mode` = 0, `Auto start suppressed: stopped manually in this window`, service not restarted |
+| Session without stages | 22:22–22:35, `asleep=4 min of 13 min`, `segments=0`, `SleepSender: … sent to Yura: 38591`, phone stored 4 sessions with `asleepStartUtcMs/asleepMs` |
+| Silent mode window | `Silent mode window is open (22:07-22:13), active=false` — the watch was already in vibrate, so the app correctly refused to claim/restore it; alarms rescheduled |
 | Schedule sync | phone → watch: `ScheduleListener: Schedule received from the phone` → alarms recomputed; watch → phone: `ScheduleSync: Schedule sent to Yura`, UI shows "Synced with the watch" |
 
-There is no real overnight data yet — the 10-minute sessions were recorded during the day while the
-owner was moving, so AWAKE/LIGHT dominate. For a first real night: tap **Start sleep** before bed and
-**Stop** in the morning.
+The first full night is in progress (session started 22:39 after the detection tests). Everything up
+to the ringer switch has been seen on the device; the ringer change itself is the one step that needs
+the watch to be in ringing mode, which it was not during testing (see the silent-mode limitation
+below).
 
 ## Known defects fixed during verification
 

@@ -73,7 +73,14 @@ class DndController(context: Context) {
             .apply()
         return runCatching {
             manager.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_NONE)
-            manager.currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_NONE
+            // The system applies the filter asynchronously, so an immediate read-back still shows the
+            // old value even when the switch worked (seen on TicWatch: zen_mode became 2 while this
+            // check reported false). Trust a non-throwing call and log what is observed.
+            val observed = manager.currentInterruptionFilter
+            if (observed != NotificationManager.INTERRUPTION_FILTER_NONE) {
+                Log.i(TAG, "Interruption filter is still $observed, system applies it asynchronously")
+            }
+            true
         }.getOrElse {
             Log.e(TAG, "Failed to enable DND", it)
             prefs.edit().putBoolean(KEY_APPLIED, false).apply()
