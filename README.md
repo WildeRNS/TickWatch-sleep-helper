@@ -130,6 +130,11 @@ adb install -r mobile/build/outputs/apk/debug/mobile-debug.apk
 | UI телефону | картки за 9 грудня 11:29 і 11:11 з тривалістю, пульсом і смугами стадій |
 | `./gradlew assembleDebug testDebugUnitTest` після розкладу/DND/зарядки | BUILD SUCCESSFUL, 4/4 тести, обидва APK перезібрані |
 | `aapt2 dump badging` | `application-label:'TicWatch sleep helper'`, іконка `mipmap-anydpi-v26/ic_launcher.xml` в обох APK |
+| Автостарт за будильником | `ScheduleReceiver: Отримано …ALARM_START` → `Трекінг стартував (auto=true)`, `ActivityManager: Background started FGS: Allowed … reasonCode:ALARM_MANAGER_WHILE_IDLE` |
+| Автозупинка | будильник STOP о 13:22:20 (`exactAllowReason=permission`); сесія 13:11–13:22 (180 відліків пульсу) пішла на телефон: `SleepRepository: Збережено сесію ededebb4…, всього 3` |
+| DND під час сну | `settings get global zen_mode` = 2 під час сесії, 0 після автозупинки |
+| Заборона на зарядці | `plugged=1, status=3` → `Вікно активне, але годинник на зарядці`, сервіс не стартував; під час сесії `ACTION_POWER_CONNECTED` → «Годинник на зарядці — завершую сесію», повторного старту немає |
+| Синхронізація розкладу | телефон → годинник: `ScheduleListener: Отримано розклад з телефона: …enabled=false` → `Автотрекінг вимкнено`; назад → `ScheduleSync: Розклад надіслано на Yura`; годинник → телефон: `……Розклад з годинника: SleepSchedule(enabled=true, 1260, 480)`, UI показує «Синхронізовано з годинником» |
 
 Реальних нічних даних ще немає — сесії по 10 хвилин збирались удень, коли власник рухався,
 тому в них домінує AWAKE/LIGHT. Для першої справжньої ночі: запустити «Почати сон» перед сном
@@ -142,4 +147,8 @@ adb install -r mobile/build/outputs/apk/debug/mobile-debug.apk
   гаситься лише після відправки.
 - Лічильник черги в UI стартував з нуля в новому процесі → кнопка «Повторити відправку» не
   зʼявлялась. Тепер читається з диска при старті.
+- **Зарядка не блокувала старт, якщо статус батареї лишався `DISCHARGING`.** `BatteryManager.isCharging`
+  дивиться на `EXTRA_STATUS`, а живлення визначається `EXTRA_PLUGGED`. Після системного перезапуску
+  сервіс стартував на зарядці. Тепер «на зарядці» = `EXTRA_PLUGGED != 0` (AC/USB/Wireless/Dock) або
+  статус `CHARGING`/`FULL`, плюс раз на хвилину перевірка під час сесії на випадок пропущеної події.
 

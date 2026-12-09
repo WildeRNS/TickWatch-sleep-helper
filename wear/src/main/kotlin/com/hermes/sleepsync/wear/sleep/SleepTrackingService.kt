@@ -8,6 +8,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -57,6 +59,25 @@ class SleepTrackingService : LifecycleService() {
      * `stopSelf()` викликається лише після завершення цієї роботи (див. [stopTracking]).
      */
     private val workScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    /**
+     * Страховка на випадок пропущеної події живлення: раз на хвилину перевіряємо,
+     * чи годинник не поставили на зарядку, і завершуємо сесію.
+     */
+    private val chargeGuard = object : Runnable {
+        override fun run() {
+            if (!TrackingState.running.value) return
+            if (ChargingState.isCharging(this@SleepTrackingService)) {
+                TrackingState.charging.value = true
+                Log.i(TAG, "Годинник на зарядці — завершую сесію (періодична перевірка)")
+                stopTracking(reason = "Годинник на зарядці — запис зупинено")
+            } else {
+                mainHandler.postDelayed(this, CHARGE_CHECK_MS)
+            }
+        }
+    }
 
     private val powerReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -147,6 +168,8 @@ class SleepTrackingService : LifecycleService() {
 
         TrackingState.running.value = true
         TrackingState.startedAtMs.value = sessionStartedAt
+        mainHandler.removeCallbacks(chargeGuard)
+        mainHandler.postDelayed(chargeGuard, CHARGE_CHECK_MS)
         TrackingState.status.value = when {
             !started -> "Немає акселерометра"
             !newCollector.hasHeartRate -> "Працює без пульсометра"
@@ -171,6 +194,7 @@ class SleepTrackingService : LifecycleService() {
     private fun stopTracking(reason: String? = null) {
         val activeDetector = detector
         val wasRunning = TrackingState.running.value
+        mainHandler.removeCallbacks(chargeGuard)
         collector?.stop()
         collector = null
         releaseWakeLock()
@@ -330,6 +354,7 @@ class SleepTrackingService : LifecycleService() {
                 Log.i(TAG, "onDestroy: збережено часткову сесію ${snapshot.sessionId}")
             }
         }
+        mainHandler.removeCallbacks(chargeGuard)
         collector?.stop()
         unregisterPowerReceiver()
         DndController(this).restore()
@@ -351,6 +376,7 @@ class SleepTrackingService : LifecycleService() {
         private const val TAG = "SleepTrackingService"
         private const val MIN_SESSION_MS = 10 * 60_000L
         private const val MAX_SESSION_MS = 12 * 60 * 60_000L
+        private const val CHARGE_CHECK_MS = 60_000L
 
         /** Ручний старт з UI. */
         fun start(context: Context) {
