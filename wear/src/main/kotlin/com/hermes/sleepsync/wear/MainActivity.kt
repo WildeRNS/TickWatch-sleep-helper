@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -28,6 +29,7 @@ import androidx.wear.compose.material3.Button
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.Text
 import com.hermes.sleepsync.wear.sleep.SleepTrackingService
+import com.hermes.sleepsync.wear.sync.PendingQueue
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -48,6 +50,11 @@ fun WearApp() {
     val status by TrackingState.status.collectAsStateWithLifecycle()
     val pending by TrackingState.pendingSessions.collectAsStateWithLifecycle()
     val lastSync by TrackingState.lastSyncMs.collectAsStateWithLifecycle()
+
+    // Скільки сесій лежить у черзі — читаємо з диска, бо процес міг стартувати без сервісу.
+    LaunchedEffect(Unit) {
+        TrackingState.pendingSessions.value = PendingQueue(context).size()
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),

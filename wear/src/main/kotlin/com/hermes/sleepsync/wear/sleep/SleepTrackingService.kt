@@ -17,8 +17,12 @@ import com.hermes.sleepsync.wear.R
 import com.hermes.sleepsync.wear.TrackingState
 import com.hermes.sleepsync.wear.sync.PendingQueue
 import com.hermes.sleepsync.wear.sync.SleepSender
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 /**
@@ -35,6 +39,14 @@ class SleepTrackingService : LifecycleService() {
     private var sessionStartedAt = 0L
     private var motionCount = 0
     private var pulseCount = 0
+
+    /**
+     * Скоуп, не прив'язаний до життєвого циклу сервісу.
+     *
+     * Зупинка трекінгу має встигнути зберегти сесію і надіслати її на телефон, тому
+     * `stopSelf()` викликається лише після завершення цієї роботи (див. [stopTracking]).
+     */
+    private val workScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onCreate() {
         super.onCreate()
@@ -101,17 +113,25 @@ class SleepTrackingService : LifecycleService() {
         releaseWakeLock()
         TrackingState.running.value = false
 
+        detector = null
+        TrackingState.startedAtMs.value = null
+        TrackingState.running.value = false
+
         if (activeDetector != null && wasRunning) {
-            lifecycleScope.launch(Dispatchers.IO) {
-                finishSession(activeDetector, sessionStartedAt, System.currentTimeMillis())
+            val startedAt = sessionStartedAt
+            workScope.launch {
+                try {
+                    finishSession(activeDetector, startedAt, System.currentTimeMillis())
+                } catch (t: Throwable) {
+                    Log.e(TAG, "Не вдалося завершити сесію", t)
+                } finally {
+                    shutdown()
+                }
             }
         } else {
             TrackingState.status.value = "Зупинено"
+            shutdown()
         }
-        detector = null
-        TrackingState.startedAtMs.value = null
-        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-        stopSelf()
     }
 
     private suspend fun finishSession(detector: SleepDetector, startMs: Long, endMs: Long) {
@@ -143,7 +163,7 @@ class SleepTrackingService : LifecycleService() {
 
     /** Повторна спроба доставити все, що накопичилось у черзі (виклик з UI). */
     private fun flushQueue() {
-        lifecycleScope.launch(Dispatchers.IO) {
+        workScope.launch {
             val queue = PendingQueue(this@SleepTrackingService)
             val sender = SleepSender(this@SleepTrackingService)
             val pending = queue.all()
@@ -210,6 +230,12 @@ class SleepTrackingService : LifecycleService() {
         wakeLock = null
     }
 
+    /** Гасить foreground-режим і сам сервіс — викликається лише після збереження й відправки. */
+    private fun shutdown() {
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
     override fun onDestroy() {
         val activeDetector = detector
         if (activeDetector != null) {
@@ -224,6 +250,7 @@ class SleepTrackingService : LifecycleService() {
         collector?.stop()
         releaseWakeLock()
         TrackingState.running.value = false
+        workScope.cancel()
         super.onDestroy()
     }
 
