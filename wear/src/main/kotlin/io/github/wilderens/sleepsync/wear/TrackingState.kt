@@ -3,17 +3,22 @@ package io.github.wilderens.sleepsync.wear
 import io.github.wilderens.sleepsync.shared.SleepSchedule
 import kotlinx.coroutines.flow.MutableStateFlow
 
-/** Стан трекінгу й налаштувань, який ділять сервіс і UI (один процес на годиннику). */
+/**
+ * Tracking and schedule state shared by the service and the UI (single process on the watch).
+ *
+ * [status] is empty until something happens; the UI falls back to its own "ready" string so the
+ * text stays localised.
+ */
 object TrackingState {
     val running = MutableStateFlow(false)
     val startedAtMs = MutableStateFlow<Long?>(null)
     val motionSamples = MutableStateFlow(0)
     val pulseSamples = MutableStateFlow(0)
-    val status = MutableStateFlow("Готово до запуску")
+    val status = MutableStateFlow("")
     val lastSyncMs = MutableStateFlow<Long?>(null)
     val pendingSessions = MutableStateFlow(0)
 
-    /** Дзеркало розкладу для UI; джерело істини — [io.github.wilderens.sleepsync.wear.schedule.SleepScheduleStore]. */
+    /** Mirror of the schedule for the UI; the source of truth is [io.github.wilderens.sleepsync.wear.schedule.SleepScheduleStore]. */
     val schedule = MutableStateFlow(SleepSchedule())
     val charging = MutableStateFlow(false)
     val nextRunMs = MutableStateFlow<Long?>(null)

@@ -2,98 +2,98 @@
 
 [![build](https://github.com/WildeRNS/TickWatch-sleep-helper/actions/workflows/build.yml/badge.svg)](https://github.com/WildeRNS/TickWatch-sleep-helper/actions/workflows/build.yml)
 
-Трекінг сну на Wear OS (TicWatch Pro 5) з передачею сесій на телефон.
+Sleep tracking on Wear OS (TicWatch Pro 5) with sessions delivered to the phone.
 
-- `applicationId` (обидва застосунки): `io.github.wilderens.sleepsync`
-- Ліцензія: MIT
+- `applicationId` (both apps): `io.github.wilderens.sleepsync`
+- License: MIT
+- Languages: English (default), Ukrainian
 
-Два застосунки в одному Gradle-проєкті:
+Two apps in one Gradle project:
 
-- `:wear` — Wear OS-застосунок для **TicWatch Pro 5** (Android 13, API 33). Пише акселерометр і пульсометр,
-  рахує стадії сну на годиннику, відправляє готову сесію на телефон.
-- `:mobile` — телефонний застосунок (перевірено під Android 15 / LineageOS 22.2). Приймає сесії
-  через Wearable Data Layer і показує історію сну.
-- `:shared` — спільні моделі й контракт обміну: сесії (`/sleep/session`) і розклад
+- `:wear` — Wear OS app for the **TicWatch Pro 5** (Android 13, API 33). Reads the accelerometer and
+  heart-rate sensor, classifies sleep stages on the watch, sends the finished session to the phone.
+- `:mobile` — phone app (verified on Android 15 / LineageOS 22.2). Receives sessions over the
+  Wearable Data Layer and shows sleep history.
+- `:shared` — shared models and the wire contract: sessions (`/sleep/session`) and the schedule
   (`/sleep/schedule/set`, `/sleep/schedule/request`, `/sleep/schedule/state`).
 
-## Як це працює
+## How it works
 
-1. На годиннику: кнопка **«Почати сон»** запускає foreground-сервіс `SleepTrackingService`
-   (тип `health`, частковий wake lock, постійне сповіщення).
-2. `SensorCollector` слухає акселерометр безперервно (`SENSOR_DELAY_NORMAL`, ~5 Гц) і пульсометр
-   **вікнами 60 с кожні 5 хв** — безперервний PPG за ніч садить батарею, а одного вікна на
-   5-хвилинний відрізок достатньо для оцінки пульсу.
-3. `SleepDetector` (чистий Kotlin, без Android API) ріже ніч на 5-хвилинні відрізки й класифікує:
-   | Умова | Стадія |
+1. On the watch, **Start sleep** launches the `SleepTrackingService` foreground service
+   (`health` type, partial wake lock, ongoing notification).
+2. `SensorCollector` listens to the accelerometer continuously (`SENSOR_DELAY_NORMAL`, ~5 Hz) and to
+   the heart-rate sensor in **60 s windows every 5 minutes** — continuous PPG drains the battery
+   overnight, and one window per 5-minute epoch is enough for a heart-rate estimate.
+3. `SleepDetector` (plain Kotlin, no Android API) splits the night into 5-minute epochs and
+   classifies them:
+   | Condition | Stage |
    |---|---|
-   | std руху ≥ 0.30 м/с² | AWAKE |
-   | std руху < 0.10 і пульс ≤ медіани сесії − 5 | DEEP |
-   | std руху < 0.10 і std пульсу ≥ 4 | REM |
-   | std руху < 0.15 | LIGHT |
-4. Після **«Зупинити»** будується `SleepSession` (сегменти, пульс, рух) і кладеться в чергу
-   `PendingQueue` (SharedPreferences). Далі `SleepSender` шле її через `MessageClient`
-   усім підключеним вузлам. Якщо телефона немає — сесія лишається в черзі, кнопка
-   «Повторити відправку» дошле пізніше.
-5. На телефоні `SleepWearListenerService` (системний `WearableListenerService`) приймає JSON,
-   `SleepRepository` зберігає його у `filesDir/sleep_sessions.json`, Compose-екран показує
-   тривалість, середній пульс і розподіл стадій.
+   | movement std ≥ 0.30 m/s² | AWAKE |
+   | movement std < 0.10 and heart rate ≤ session median − 5 | DEEP |
+   | movement std < 0.10 and heart-rate std ≥ 4 | REM |
+   | movement std < 0.15 | LIGHT |
+4. After **Stop**, a `SleepSession` (segments, heart rate, movement) is built and put into
+   `PendingQueue` (SharedPreferences). `SleepSender` then sends it through `MessageClient` to every
+   connected node. If the phone is away, the session stays queued and **Retry sending** delivers it
+   later.
+5. On the phone, `SleepWearListenerService` (a system-bound `WearableListenerService`) receives the
+   JSON, `SleepRepository` stores it in `filesDir/sleep_sessions.json`, and a Compose screen shows
+   duration, average heart rate and the stage breakdown.
 
-Сесія коротша за 10 хвилин не зберігається (захист від випадкових натискань).
+Sessions shorter than 10 minutes are not stored (protection against accidental taps).
 
-## Автоматичний режим, зарядка і «Не турбувати»
+## Automatic mode, charging and Do not disturb
 
-- Розклад задається з **обох** застосунків: вимикач «Відслідковувати сон за розкладом»,
-  час початку й кінця (типово 21:00 → 08:00). Вікно може переходити через північ.
-- Джерело істини — годинник. Телефон надсилає зміну на годинник і показує стан синхронізації;
-  якщо годинник не в мережі, зміна лишається локальною і позначається як несинхронізована.
-  Годинник після власних змін сам публікує актуальний стан на телефон.
-- На годиннику розклад реалізовано через `AlarmManager.setExactAndAllowWhileIdle` (з фолбеком
-  `setAndAllowWhileIdle`, якщо точні будильники заборонені): окремі будильники на старт і на
-  кінець вікна. `ScheduleReceiver` також переплановує їх після перезавантаження, зміни часу,
-  зміни часового поясу й оновлення застосунку.
-- **Зарядка — жорстка заборона.** Старт трекінгу не відбувається, якщо годинник на зарядці;
-  якщо зарядку підключили під час сесії — сесія завершується й одразу відправляється на телефон.
-  Після зняття з зарядки розклад перевіряється знову.
-- **Не турбувати.** Якщо в розкладі увімкнено DND, сервіс на початку сесії ставить
-  `INTERRUPTION_FILTER_NONE` і відновлює попередній фільтр після завершення. Потрібен дозвіл
-  «Доступ до режиму Не турбувати» (кнопка на годиннику веде прямо в це налаштування).
+- The schedule is editable from **both** apps: a "Track sleep on schedule" switch plus start and end
+  times (default 21:00 → 08:00). The window may cross midnight.
+- The watch is the source of truth. The phone pushes a change to the watch and shows the sync state;
+  if the watch is offline the change stays local and is flagged as not synced. After its own edits
+  the watch publishes the current state back to the phone.
+- On the watch the schedule uses `AlarmManager.setExactAndAllowWhileIdle` (falling back to
+  `setAndAllowWhileIdle` when exact alarms are not allowed): separate alarms for the start and the
+  end of the window. `ScheduleReceiver` also reschedules them after a reboot, time change, time-zone
+  change and app update.
+- **Charging is a hard block.** Tracking does not start while the watch charges; if the charger is
+  plugged in mid-session, the session is finished and sent right away. Removing the watch from the
+  charger re-evaluates the schedule.
+- **Do not disturb.** If DND is enabled in the schedule, the service sets
+  `INTERRUPTION_FILTER_NONE` at session start and restores the previous filter afterwards. It needs
+  the "Do not disturb access" permission (the watch button opens that settings screen directly).
 
-## Вимоги до середовища
+## Toolchain
 
-Тулчейн цього профілю (userspace, без sudo):
-
-| Компонент | Версія |
+| Component | Version |
 |---|---|
 | JDK | Temurin 17.0.21.1 (`~/.local/opt/jdk17`) |
 | Android SDK | `~/Android/Sdk`, platform `android-37.2`, build-tools `37.0.0` |
-| Gradle | 9.9.3 (wrapper у проєкті) |
+| Gradle | 9.9.3 (wrapper in the repo) |
 | AGP | 9.5.3 |
-| Kotlin | 2.5.0 (KGP під AGP built-in Kotlin) |
+| Kotlin | 2.5.0 (applied by AGP built-in Kotlin — no separate `kotlin-android` plugin) |
 | Compose for Wear OS | 1.7.2 |
-| Health Services client | 1.1.0 (на прошивці годинника є `com.google.android.wearable.healthservices`) |
+| Health Services client | 1.1.0 (`com.google.android.wearable.healthservices` is present on the watch firmware) |
 
-`local.properties` містить `sdk.dir` і в git не потрапляє.
+`local.properties` holds `sdk.dir` and is not committed.
 
-## Клонування і збірка
+## Clone and build
 
 ```bash
 git clone git@github.com:WildeRNS/TickWatch-sleep-helper.git
 cd TickWatch-sleep-helper
-echo "sdk.dir=$HOME/Android/Sdk" > local.properties   # свій шлях до Android SDK
+echo "sdk.dir=$HOME/Android/Sdk" > local.properties   # your own Android SDK path
 ./gradlew assembleDebug testDebugUnitTest
 ```
 
-Потрібні JDK 17 і Android SDK з `platforms;android-37.2` та `build-tools;37.0.0`.
-`local.properties` у репозиторій не входить (шлях до SDK у кожного свій).
+Requires JDK 17 and an Android SDK with `platforms;android-37.2` and `build-tools;37.0.0`.
+`local.properties` is not part of the repository (everyone has a different SDK path).
 
-Артефакти:
+Artifacts:
 
 - `wear/build/outputs/apk/debug/wear-debug.apk`
 - `mobile/build/outputs/apk/debug/mobile-debug.apk`
 
-## Встановлення
+## Install
 
-Годинник (бездротове налагодження вже спаровано, `adb devices` має показати
+Watch (wireless debugging already paired, `adb devices` should list
 `adb-...-xPaWqH._adb-tls-connect._tcp`):
 
 ```bash
@@ -103,69 +103,77 @@ adb shell pm grant io.github.wilderens.sleepsync android.permission.ACTIVITY_REC
 adb shell pm grant io.github.wilderens.sleepsync android.permission.POST_NOTIFICATIONS
 ```
 
-Телефон:
+Phone:
 
 ```bash
 adb install -r mobile/build/outputs/apk/debug/mobile-debug.apk
 ```
 
-Обидва застосунки мають applicationId `io.github.wilderens.sleepsync` — це нормальна практика для
-пари wear+phone (спільний підпис, сумісність Data Layer), але означає, що вони не встановляться
-одночасно на один пристрій.
+Both apps share the `io.github.wilderens.sleepsync` applicationId, which is normal for a wear+phone
+pair (same signature, Data Layer compatibility) but means they cannot be installed on the same
+device at the same time.
 
-## Обмеження, про які треба знати
+## Limitations
 
-- Якщо процес годинника вбʼють посеред ночі, DND може лишитись увімкненим — попередній фільтр
-  зберігається в `SharedPreferences`, і відновлюється наступним стартом застосунку.
-- Розклад застосовується з точністю до хвилини; системи з агресивним енергозбереженням
-  (Mobvoi) можуть затримувати будильник на кілька хвилин.
+- If the watch process is killed overnight, DND may stay on — the previous filter is stored in
+  `SharedPreferences` and restored on the next app start.
+- The schedule fires to the minute; aggressive power management (Mobvoi) may delay the alarm by a
+  few minutes.
+- Sleep stages are a **heuristic** based on movement and heart rate, not a medical device. Accuracy
+  depends on how the watch sits on the wrist.
+- Real sleep data can only be collected on a physical watch: the Wear OS emulator has no
+  accelerometer or PPG (the project does not use the emulator).
+- The TicWatch Pro 5 reports heart rate in chunks, so `avgHeartRate` is an average over windows, not
+  a continuous recording.
+- A session is finished by **Stop** or by process death: the service's `onDestroy` saves a partial
+  session if it is already longer than 10 minutes.
 
-- Стадії сну — **евристика** за рухом і пульсом, не медичний прилад. Точність залежить від
-  посадки годинника на руці.
-- Реальні дані сну можна зібрати лише на фізичному годиннику: емулятор Wear OS не має
-  акселерометра й PPG (у проєкті емулятор не використовується).
-- Пульс на TicWatch Pro 5 віддається порціями, тому `avgHeartRate` — середнє по вікнах, а не
-  безперервний запис.
-- Сесія вважається завершеною при натисканні «Зупинити» або втраті процесу: `onDestroy` сервісу
-  зберігає часткову сесію, якщо вона вже довша за 10 хвилин.
+## Verified on real devices (2026-12-09)
 
-## Перевірено на живих пристроях (2026-12-09)
-
-| Що | Результат |
+| What | Result |
 |---|---|
-| `./gradlew assembleDebug testDebugUnitTest` | BUILD SUCCESSFUL, 4/4 unit-тести детектора зелені |
-| Установка на TicWatch Pro 5 (API 33) | успішно, дозволи видано через `pm grant` |
-| Збір сенсорів | `SensorCollector: Акселерометр зареєстровано`, PPG-вікна 60 с кожні 5 хв |
-| Сесія 11:11–11:22 | 3453 відліки руху, 169 пульсу, 2 сегменти |
-| Сесія 11:29–11:39 | 3312 відліків руху, 143 пульсу, 2 сегменти, середній пульс 61 уд/хв |
-| Відправка | `SleepSender: надіслано на Yura: 38564` |
-| Приймання на телефоні (Android 15) | `SleepRepository: Збережено сесію …, всього 2`, файл 13.7 КБ |
-| UI телефону | картки за 9 грудня 11:29 і 11:11 з тривалістю, пульсом і смугами стадій |
-| `./gradlew assembleDebug testDebugUnitTest` після розкладу/DND/зарядки | BUILD SUCCESSFUL, 4/4 тести, обидва APK перезібрані |
-| `aapt2 dump badging` | `application-label:'TicWatch sleep helper'`, іконка `mipmap-anydpi-v26/ic_launcher.xml` в обох APK |
-| Автостарт за будильником | `ScheduleReceiver: Отримано …ALARM_START` → `Трекінг стартував (auto=true)`, `ActivityManager: Background started FGS: Allowed … reasonCode:ALARM_MANAGER_WHILE_IDLE` |
-| Автозупинка | будильник STOP о 13:22:20 (`exactAllowReason=permission`); сесія 13:11–13:22 (180 відліків пульсу) пішла на телефон: `SleepRepository: Збережено сесію ededebb4…, всього 3` |
-| DND під час сну | `settings get global zen_mode` = 2 під час сесії, 0 після автозупинки |
-| Заборона на зарядці | `plugged=1, status=3` → `Вікно активне, але годинник на зарядці`, сервіс не стартував; під час сесії `ACTION_POWER_CONNECTED` → «Годинник на зарядці — завершую сесію», повторного старту немає |
-| Синхронізація розкладу | телефон → годинник: `ScheduleListener: Отримано розклад з телефона: …enabled=false` → `Автотрекінг вимкнено`; назад → `ScheduleSync: Розклад надіслано на Yura`; годинник → телефон: `……Розклад з годинника: SleepSchedule(enabled=true, 1260, 480)`, UI показує «Синхронізовано з годинником» |
+| `./gradlew assembleDebug testDebugUnitTest` | BUILD SUCCESSFUL, 4/4 detector unit tests green |
+| Install on TicWatch Pro 5 (API 33) | success, permissions granted via `pm grant` |
+| Sensor collection | `SensorCollector: Accelerometer registered`, PPG windows 60 s every 5 min |
+| Session 11:11–11:22 | 3453 motion samples, 169 heart-rate samples, 2 segments |
+| Session 11:29–11:39 | 3312 motion samples, 143 heart-rate samples, 2 segments, avg 61 bpm |
+| Delivery | `SleepSender: Session … sent to Yura: 38564` |
+| Receiving on the phone (Android 15) | `SleepRepository: Stored session …, 2 total`, 13.7 KB file |
+| Phone UI | cards for 9 December 11:29 and 11:11 with duration, heart rate and stage bars |
+| `aapt2 dump badging` | `application-label:'TicWatch sleep helper'`, icon `mipmap-anydpi-v26/ic_launcher.xml` in both APKs |
+| Alarm auto start | `ScheduleReceiver: Received …ALARM_START` → `Tracking started (auto=true)`, `ActivityManager: Background started FGS: Allowed … reasonCode:ALARM_MANAGER_WHILE_IDLE` |
+| Auto stop | STOP alarm at 13:22:20 (`exactAllowReason=permission`); session 13:11–13:22 (180 heart-rate samples) delivered: `SleepRepository: Stored session ededebb4…, 3 total` |
+| DND during sleep | `settings get global zen_mode` = 2 during the session, 0 after auto stop |
+| Charging block | `plugged=1, status=3` → "Window is open, but the watch is charging", service did not start; mid-session `ACTION_POWER_CONNECTED` → session finished, no restart |
+| Schedule sync | phone → watch: `ScheduleListener: Schedule received from the phone` → alarms recomputed; watch → phone: `ScheduleSync: Schedule sent to Yura`, UI shows "Synced with the watch" |
 
-Реальних нічних даних ще немає — сесії по 10 хвилин збирались удень, коли власник рухався,
-тому в них домінує AWAKE/LIGHT. Для першої справжньої ночі: запустити «Почати сон» перед сном
-і «Зупинити» вранці.
+There is no real overnight data yet — the 10-minute sessions were recorded during the day while the
+owner was moving, so AWAKE/LIGHT dominate. For a first real night: tap **Start sleep** before bed and
+**Stop** in the morning.
 
-## Відомі дефекти, виправлені під час перевірки
+## Known defects fixed during verification
 
-- `stopSelf()` одразу після запуску відправки скасовував `lifecycleScope` → сесія лишалась у
-  черзі (`JobCancellationException`). Тепер завершення йде у власному `CoroutineScope`, сервіс
-  гаситься лише після відправки.
-- Лічильник черги в UI стартував з нуля в новому процесі → кнопка «Повторити відправку» не
-  зʼявлялась. Тепер читається з диска при старті.
-- **Зарядка не блокувала старт, якщо статус батареї лишався `DISCHARGING`.** `BatteryManager.isCharging`
-  дивиться на `EXTRA_STATUS`, а живлення визначається `EXTRA_PLUGGED`. Після системного перезапуску
-  сервіс стартував на зарядці. Тепер «на зарядці» = `EXTRA_PLUGGED != 0` (AC/USB/Wireless/Dock) або
-  статус `CHARGING`/`FULL`, плюс раз на хвилину перевірка під час сесії на випадок пропущеної події.
+- `stopSelf()` right after starting the send cancelled `lifecycleScope`, so the session stayed queued
+  (`JobCancellationException`). Finishing now runs in its own `CoroutineScope`, and the service shuts
+  down only after delivery.
+- The queue counter in the UI started from zero in a new process, so **Retry sending** never
+  appeared. It is now read from disk on start.
+- **Charging did not block the start when the battery status stayed `DISCHARGING`.**
+  `BatteryManager.isCharging` looks at `EXTRA_STATUS`, while power is reported by `EXTRA_PLUGGED`.
+  After a system restart the service started on the charger. Now "on charger" means
+  `EXTRA_PLUGGED != 0` (AC/USB/Wireless/Dock) or status `CHARGING`/`FULL`, plus a once-a-minute check
+  during the session in case an event was missed.
 
+## Localization
 
-## Ліцензія
+| File | Language |
+|---|---|
+| `*/src/main/res/values/strings.xml` | English (default) |
+| `*/src/main/res/values-uk/strings.xml` | Ukrainian |
 
-MIT — див. [LICENSE](LICENSE). Copyright (c) 2026 WildeRNS.
+Code comments, log messages and the README are English; Ukrainian lives only in `values-uk` and
+[README.uk.md](README.uk.md).
+
+## License
+
+MIT — see [LICENSE](LICENSE). Copyright (c) 2026 WildeRNS.

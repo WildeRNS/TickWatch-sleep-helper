@@ -6,7 +6,7 @@ import io.github.wilderens.sleepsync.shared.SleepSession
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 
-/** Черга сесій, які ще не дійшли до телефона (телефон поза зоною, або застосунок не встановлено). */
+/** Sessions that have not reached the phone yet (phone out of range or companion app missing). */
 class PendingQueue(context: Context) {
 
     private val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -18,14 +18,14 @@ class PendingQueue(context: Context) {
         prefs.edit()
             .putString(KEY_SESSIONS, json.encodeToString(listSerializer, updated))
             .apply()
-        Log.i(TAG, "У черзі ${updated.size} сесій")
+        Log.i(TAG, "${updated.size} session(s) queued")
     }
 
     fun all(): List<SleepSession> {
         val raw = prefs.getString(KEY_SESSIONS, null) ?: return emptyList()
         return runCatching { json.decodeFromString(listSerializer, raw) }
             .getOrElse {
-                Log.e(TAG, "Черга пошкоджена, очищую", it)
+                Log.e(TAG, "Queue is corrupted, dropping it", it)
                 emptyList()
             }
     }

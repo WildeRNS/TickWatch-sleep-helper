@@ -4,11 +4,11 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Місяць -->
+    <!-- Moon -->
     <path
         android:fillColor="#FFD479"
         android:pathData="M63,26a26,26 0 1 0 0,52a20,20 0 1 1 0,-52z" />
-    <!-- Циферблат -->
+    <!-- Watch face -->
     <path
         android:fillColor="#8FB8FF"
         android:pathData="M72,62m-11,0a11,11 0 1 0 22,0a11,11 0 1 0 -22,0" />
@@ -21,7 +21,7 @@
     <path
         android:fillColor="#8FB8FF"
         android:pathData="M72,61h6v2h-6z" />
-    <!-- Зірки -->
+    <!-- Stars -->
     <path
         android:fillColor="#FFFFFF"
         android:pathData="M40,30m-2,0a2,2 0 1 0 4,0a2,2 0 1 0 -4,0" />

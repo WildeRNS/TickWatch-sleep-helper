@@ -1,20 +1,20 @@
 package io.github.wilderens.sleepsync.shared
 
 /**
- * Чиста математика вікна сну — без Android API, тому покрита unit-тестами.
+ * Window arithmetic for the sleep schedule — no Android API, therefore unit-tested.
  *
- * Час задається хвилинами від півночі в локальному часі. Вікно 21:00–08:00 переходить
- * через північ, тобто "всередині" — це або пізно ввечері, або рано вранці.
+ * Time is expressed as minutes from midnight in local time. A 21:00–08:00 window crosses midnight,
+ * so "inside" means either late evening or early morning.
  */
 object ScheduleWindow {
 
     fun normalize(minuteOfDay: Int): Int = ((minuteOfDay % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY
 
     /**
-     * Чи момент [minuteOfDay] лежить усередині вікна [startMinuteOfDay, endMinuteOfDay).
+     * Whether [minuteOfDay] falls inside the window [[startMinuteOfDay], [endMinuteOfDay]).
      *
-     * Початок включно, кінець — ні (о 08:00 сон уже завершений).
-     * Якщо початок і кінець збігаються, вікно вважається повною добою.
+     * Start is inclusive, end is exclusive (at 08:00 sleep is already over).
+     * If start and end are equal the window is treated as the whole day.
      */
     fun isWithin(startMinuteOfDay: Int, endMinuteOfDay: Int, minuteOfDay: Int): Boolean {
         val start = normalize(startMinuteOfDay)
@@ -31,18 +31,18 @@ object ScheduleWindow {
     fun isWithin(schedule: SleepSchedule, minuteOfDay: Int): Boolean =
         isWithin(schedule.startMinuteOfDay, schedule.endMinuteOfDay, minuteOfDay)
 
-    /** Скільки хвилин від [nowMinuteOfDay] до наступного настання [targetMinuteOfDay] (0..1439). */
+    /** Minutes from [nowMinuteOfDay] until the next occurrence of [targetMinuteOfDay] (0..1439). */
     fun minutesUntil(nowMinuteOfDay: Int, targetMinuteOfDay: Int): Int {
         val delta = normalize(targetMinuteOfDay) - normalize(nowMinuteOfDay)
         return if (delta < 0) delta + MINUTES_PER_DAY else delta
     }
 
-    /** Скільки хвилин до початку наступного вікна; 0, якщо воно вже активне. */
+    /** Minutes until the next window starts; 0 if it is already active. */
     fun minutesUntilWindowStart(schedule: SleepSchedule, nowMinuteOfDay: Int): Int =
         if (isWithin(schedule, nowMinuteOfDay)) 0
         else minutesUntil(nowMinuteOfDay, schedule.startMinuteOfDay)
 
-    /** Скільки хвилин до завершення поточного вікна (0, якщо вікно не активне). */
+    /** Minutes until the current window ends (0 if the window is not active). */
     fun minutesUntilWindowEnd(schedule: SleepSchedule, nowMinuteOfDay: Int): Int =
         if (!isWithin(schedule, nowMinuteOfDay)) 0
         else minutesUntil(nowMinuteOfDay, schedule.endMinuteOfDay)

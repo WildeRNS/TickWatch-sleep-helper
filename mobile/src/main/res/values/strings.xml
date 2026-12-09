@@ -1,4 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">TicWatch sleep helper</string>
+    <string name="title_auto">Automatic tracking</string>
+    <string name="label_schedule_enabled">Track sleep on schedule</string>
+    <string name="button_start">Start %1$s</string>
+    <string name="button_end">End %1$s</string>
+    <string name="label_dnd">Do not disturb while sleeping</string>
+    <string name="status_synced">Synced with the watch</string>
+    <string name="status_not_synced">Watch unreachable — changes apply once it is back online</string>
+    <string name="empty_title">No data yet</string>
+    <string name="empty_body">Start tracking on the TicWatch or turn on automatic mode — the session will arrive here on its own.</string>
+    <string name="session_duration">Duration: %1$s</string>
+    <string name="session_avg_pulse">Average heart rate: %1$d bpm</string>
+    <string name="stage_awake">awake</string>
+    <string name="stage_light">light</string>
+    <string name="stage_deep">deep</string>
+    <string name="stage_rem">REM</string>
+    <string name="duration_hours_minutes">%1$d h %2$d min</string>
+    <string name="duration_minutes">%1$d min</string>
 </resources>

@@ -5,18 +5,19 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import io.github.wilderens.sleepsync.shared.ScheduleWindow
+import io.github.wilderens.sleepsync.wear.R
 import io.github.wilderens.sleepsync.wear.TrackingState
 import io.github.wilderens.sleepsync.wear.sleep.SleepTrackingService
 
 /**
- * Приймає будильники розкладу, події зарядки та системні події, після яких треба
- * перерахувати план (перезавантаження, зміна часу чи таймзони, оновлення застосунку).
+ * Receives the schedule alarms, charger events and system events that require recomputing the
+ * plan (boot, time or timezone change, app update).
  */
 class ScheduleReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action ?: return
-        Log.i(TAG, "Отримано $action")
+        Log.i(TAG, "Received $action")
 
         when (action) {
             SleepScheduler.ACTION_ALARM_START -> handleStart(context)
@@ -29,7 +30,7 @@ class ScheduleReceiver : BroadcastReceiver() {
 
             Intent.ACTION_POWER_CONNECTED -> {
                 if (TrackingState.running.value) {
-                    Log.i(TAG, "Годинник поставили на зарядку — зупиняю запис")
+                    Log.i(TAG, "Watch put on the charger — stopping the recording")
                     SleepTrackingService.stopAuto(context)
                 }
             }
@@ -47,8 +48,8 @@ class ScheduleReceiver : BroadcastReceiver() {
             !inWindow -> SleepScheduler(context).applyCurrentState()
             ChargingState.isCharging(context) -> {
                 TrackingState.charging.value = true
-                TrackingState.status.value = "Годинник на зарядці — трекінг не запущено"
-                Log.i(TAG, "Пропускаю автостарт: на зарядці")
+                TrackingState.status.value = context.getString(R.string.status_charging_refused)
+                Log.i(TAG, "Skipping auto start: the watch is charging")
                 SleepScheduler(context).applyCurrentState()
             }
             else -> SleepTrackingService.startAuto(context)

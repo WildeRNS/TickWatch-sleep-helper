@@ -5,8 +5,8 @@ import io.github.wilderens.sleepsync.shared.SleepSchedule
 import io.github.wilderens.sleepsync.wear.sync.ScheduleSync
 
 /**
- * Єдина точка зміни розкладу на годиннику: зберегти, перерахувати будильники,
- * показати в UI і надіслати телефону.
+ * Single entry point for schedule changes on the watch: persist, recompute the alarms, show it in
+ * the UI and push it to the phone.
  */
 class ScheduleCoordinator(context: Context) {
 

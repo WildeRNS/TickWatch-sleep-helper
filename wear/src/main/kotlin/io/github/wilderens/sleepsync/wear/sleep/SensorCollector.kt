@@ -11,14 +11,14 @@ import android.util.Log
 import kotlin.math.sqrt
 
 /**
- * Збір сирих даних з датчиків годинника: акселерометр (рух) і пульсометр (PPG).
+ * Collects raw watch sensor data: accelerometer (movement) and PPG heart rate.
  *
- * Акселерометр слухається безперервно з низькою частотою, а оптичний пульсометр — вікнами
- * по [HEART_WINDOW_MS] кожні [HEART_PERIOD_MS]. Безперервний PPG на TicWatch Pro 5 садить
- * батарею за ніч, а для оцінки стадій достатньо одного вікна на 5-хвилинний відрізок.
+ * The accelerometer is listened to continuously at a low rate, while the optical heart-rate sensor
+ * runs in windows of [HEART_WINDOW_MS] every [HEART_PERIOD_MS]. Continuous PPG on the TicWatch Pro 5
+ * drains the battery overnight, and one window per 5-minute epoch is enough for stage estimation.
  *
- * Якщо сенсора пульсу немає (або немає дозволу BODY_SENSORS), рух збирається далі,
- * і детектор працює лише за акселерометром.
+ * If there is no heart-rate sensor (or no BODY_SENSORS permission), movement is still collected and
+ * the detector works on the accelerometer alone.
  */
 class SensorCollector(
     context: Context,
@@ -50,16 +50,16 @@ class SensorCollector(
         accelSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
         heartSensor = sensorManager.getDefaultSensor(Sensor.TYPE_HEART_RATE)
 
-        val accel = accelSensor ?: return false.also { Log.w(TAG, "Акселерометра немає") }
+        val accel = accelSensor ?: return false.also { Log.w(TAG, "No accelerometer") }
         running = true
         sensorManager.registerListener(this, accel, SensorManager.SENSOR_DELAY_NORMAL)
-        Log.i(TAG, "Акселерометр зареєстровано")
+        Log.i(TAG, "Accelerometer registered")
 
         if (heartSensor != null) {
             handler.post(heartCycle)
-            Log.i(TAG, "Пульсометр: вікно ${HEART_WINDOW_MS / 1000} с кожні ${HEART_PERIOD_MS / 1000} с")
+            Log.i(TAG, "Heart rate: ${HEART_WINDOW_MS / 1000}s window every ${HEART_PERIOD_MS / 1000}s")
         } else {
-            Log.w(TAG, "Сенсора пульсу немає")
+            Log.w(TAG, "No heart-rate sensor")
         }
         return true
     }
@@ -75,14 +75,14 @@ class SensorCollector(
         val sensor = heartSensor ?: return
         if (heartRegistered) return
         heartRegistered = sensorManager.registerListener(this, sensor, SensorManager.SENSOR_DELAY_NORMAL)
-        Log.d(TAG, "Вікно пульсу відкрите: $heartRegistered")
+        Log.d(TAG, "Heart-rate window opened: $heartRegistered")
     }
 
     private fun unregisterHeart() {
         if (!heartRegistered) return
         sensorManager.unregisterListener(this, heartSensor)
         heartRegistered = false
-        Log.d(TAG, "Вікно пульсу закрите")
+        Log.d(TAG, "Heart-rate window closed")
     }
 
     override fun onSensorChanged(event: SensorEvent) {

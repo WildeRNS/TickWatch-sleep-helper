@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -32,6 +31,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -41,9 +41,8 @@ import io.github.wilderens.sleepsync.shared.SleepSchedule
 import io.github.wilderens.sleepsync.shared.SleepSession
 import io.github.wilderens.sleepsync.shared.SleepStage
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
+import java.text.DateFormat
 import java.util.Date
-import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 class MainActivity : ComponentActivity() {
@@ -75,7 +74,7 @@ fun MobileApp() {
     }
 
     Scaffold(
-        topBar = { TopAppBar(title = { Text("TicWatch sleep helper") }) },
+        topBar = { TopAppBar(title = { Text(stringResource(R.string.app_name)) }) },
     ) { innerPadding ->
         LazyColumn(
             modifier = Modifier
@@ -108,7 +107,7 @@ private fun ScheduleCard(
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                text = "Автоматичне відслідковування",
+                text = stringResource(R.string.title_auto),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
             )
@@ -118,7 +117,10 @@ private fun ScheduleCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Відслідковувати сон за розкладом", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    text = stringResource(R.string.label_schedule_enabled),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
                 Switch(
                     checked = schedule.enabled,
                     onCheckedChange = { onChange(schedule.copy(enabled = it)) },
@@ -129,12 +131,12 @@ private fun ScheduleCard(
                 OutlinedButton(
                     onClick = { pickTime(context, schedule.startMinuteOfDay) { onChange(schedule.copy(startMinuteOfDay = it)) } },
                 ) {
-                    Text("Початок ${schedule.startLabel}")
+                    Text(stringResource(R.string.button_start, schedule.startLabel))
                 }
                 OutlinedButton(
                     onClick = { pickTime(context, schedule.endMinuteOfDay) { onChange(schedule.copy(endMinuteOfDay = it)) } },
                 ) {
-                    Text("Кінець ${schedule.endLabel}")
+                    Text(stringResource(R.string.button_end, schedule.endLabel))
                 }
             }
 
@@ -143,7 +145,10 @@ private fun ScheduleCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Не турбувати під час сну", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    text = stringResource(R.string.label_dnd),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
                 Switch(
                     checked = schedule.dndWhileSleeping,
                     onCheckedChange = { onChange(schedule.copy(dndWhileSleeping = it)) },
@@ -151,11 +156,9 @@ private fun ScheduleCard(
             }
 
             Text(
-                text = if (synced) {
-                    "Синхронізовано з годинником"
-                } else {
-                    "Годинник недоступний — зміни застосуються, коли він буде в мережі"
-                },
+                text = stringResource(
+                    if (synced) R.string.status_synced else R.string.status_not_synced,
+                ),
                 style = MaterialTheme.typography.bodySmall,
             )
         }
@@ -171,11 +174,8 @@ private fun EmptyHint() {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text("Даних ще немає", style = MaterialTheme.typography.titleMedium)
-        Text(
-            "Запусти трекінг на годиннику TicWatch або увімкни автоматичний режим — сесія прийде сюди сама.",
-            style = MaterialTheme.typography.bodyMedium,
-        )
+        Text(stringResource(R.string.empty_title), style = MaterialTheme.typography.titleMedium)
+        Text(stringResource(R.string.empty_body), style = MaterialTheme.typography.bodyMedium)
     }
 }
 
@@ -184,16 +184,20 @@ private fun SessionCard(session: SleepSession) {
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
-                text = SimpleDateFormat("d MMMM, HH:mm", Locale.getDefault()).format(Date(session.startUtcMs)),
+                text = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
+                    .format(Date(session.startUtcMs)),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
-                text = "Тривалість: ${formatDuration(session.durationMs)}",
+                text = stringResource(R.string.session_duration, formatDuration(session.durationMs)),
                 style = MaterialTheme.typography.bodyMedium,
             )
             session.avgHeartRate?.let {
-                Text("Середній пульс: $it уд/хв", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    text = stringResource(R.string.session_avg_pulse, it),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
             }
             StageBar(session)
             Text(text = stageSummary(session), style = MaterialTheme.typography.bodySmall)
@@ -201,7 +205,7 @@ private fun SessionCard(session: SleepSession) {
     }
 }
 
-/** Смуга стадій: ширина пропорційна часу в кожній стадії. */
+/** Stage bar: each row's width is proportional to the time spent in that stage. */
 @Composable
 private fun StageBar(session: SleepSession) {
     val total = session.durationMs.coerceAtLeast(1)
@@ -225,7 +229,7 @@ private fun StageBar(session: SleepSession) {
     }
 }
 
-/** Системний діалог вибору часу: стабільний API, без зайвих залежностей. */
+/** System time picker dialog: stable API, no extra dependencies. */
 private fun pickTime(context: Context, minuteOfDay: Int, onPick: (Int) -> Unit) {
     TimePickerDialog(
         context,
@@ -236,20 +240,33 @@ private fun pickTime(context: Context, minuteOfDay: Int, onPick: (Int) -> Unit) 
     ).show()
 }
 
-private fun stageLabel(stage: SleepStage): String = when (stage) {
-    SleepStage.AWAKE -> "неспання"
-    SleepStage.LIGHT -> "легкий"
-    SleepStage.DEEP -> "глибокий"
-    SleepStage.REM -> "REM"
+@Composable
+private fun stageLabel(stage: SleepStage): String = stringResource(
+    when (stage) {
+        SleepStage.AWAKE -> R.string.stage_awake
+        SleepStage.LIGHT -> R.string.stage_light
+        SleepStage.DEEP -> R.string.stage_deep
+        SleepStage.REM -> R.string.stage_rem
+    },
+)
+
+@Composable
+private fun stageSummary(session: SleepSession): String {
+    val entries = session.timeInStageMs.entries.sortedByDescending { it.value }
+    val parts = ArrayList<String>(entries.size)
+    for ((stage, ms) in entries) {
+        parts += "${stageLabel(stage)} ${formatDuration(ms)}"
+    }
+    return parts.joinToString(" · ")
 }
 
-private fun stageSummary(session: SleepSession): String =
-    session.timeInStageMs.entries
-        .sortedByDescending { it.value }
-        .joinToString(" · ") { (stage, ms) -> "${stageLabel(stage)} ${formatDuration(ms)}" }
-
+@Composable
 private fun formatDuration(ms: Long): String {
-    val hours = TimeUnit.MILLISECONDS.toHours(ms)
-    val minutes = TimeUnit.MILLISECONDS.toMinutes(ms) % 60
-    return if (hours > 0) "${hours} год ${minutes} хв" else "$minutes хв"
+    val hours = TimeUnit.MILLISECONDS.toHours(ms).toInt()
+    val minutes = TimeUnit.MILLISECONDS.toMinutes(ms).toInt() % 60
+    return if (hours > 0) {
+        stringResource(R.string.duration_hours_minutes, hours, minutes)
+    } else {
+        stringResource(R.string.duration_minutes, minutes)
+    }
 }

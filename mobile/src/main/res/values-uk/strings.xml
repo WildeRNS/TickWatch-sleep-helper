@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TicWatch sleep helper</string>
+    <string name="title_auto">Автоматичне відслідковування</string>
+    <string name="label_schedule_enabled">Відслідковувати сон за розкладом</string>
+    <string name="button_start">Початок %1$s</string>
+    <string name="button_end">Кінець %1$s</string>
+    <string name="label_dnd">Не турбувати під час сну</string>
+    <string name="status_synced">Синхронізовано з годинником</string>
+    <string name="status_not_synced">Годинник недоступний — зміни застосуються, коли він буде в мережі</string>
+    <string name="empty_title">Даних ще немає</string>
+    <string name="empty_body">Запусти трекінг на годиннику TicWatch або увімкни автоматичний режим — сесія прийде сюди сама.</string>
+    <string name="session_duration">Тривалість: %1$s</string>
+    <string name="session_avg_pulse">Середній пульс: %1$d уд/хв</string>
+    <string name="stage_awake">неспання</string>
+    <string name="stage_light">легкий</string>
+    <string name="stage_deep">глибокий</string>
+    <string name="stage_rem">REM</string>
+    <string name="duration_hours_minutes">%1$d год %2$d хв</string>
+    <string name="duration_minutes">%1$d хв</string>
+</resources>

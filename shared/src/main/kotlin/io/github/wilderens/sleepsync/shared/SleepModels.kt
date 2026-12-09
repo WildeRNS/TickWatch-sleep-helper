@@ -2,23 +2,23 @@ package io.github.wilderens.sleepsync.shared
 
 import kotlinx.serialization.Serializable
 
-/** Шлях Data Layer для передачі сесій сну з годинника на телефон. */
+/** Data Layer path carrying sleep sessions from the watch to the phone. */
 const val SLEEP_SESSION_PATH = "/sleep/session"
 
-/** Телефон -> годинник: застосувати новий розклад автотрекінгу. */
+/** Phone -> watch: apply a new auto tracking schedule. */
 const val SLEEP_SCHEDULE_SET_PATH = "/sleep/schedule/set"
 
-/** Телефон -> годинник: попросити актуальний розклад. */
+/** Phone -> watch: ask for the current schedule. */
 const val SLEEP_SCHEDULE_REQUEST_PATH = "/sleep/schedule/request"
 
-/** Годинник -> телефон: актуальний стан розкладу (відповідь на set/request і після локальних змін). */
+/** Watch -> phone: current schedule state (reply to set/request and after local changes). */
 const val SLEEP_SCHEDULE_STATE_PATH = "/sleep/schedule/state"
 
 /**
- * Розклад автоматичного трекінгу сну.
+ * Automatic sleep tracking schedule.
  *
- * Час зберігається як хвилини від півночі в локальному часі: 21:00 -> 1260, 08:00 -> 480.
- * Вікно може переходити через північ (start > end), це нормальний випадок.
+ * Time is stored as minutes from midnight in local time: 21:00 -> 1260, 08:00 -> 480.
+ * The window may cross midnight (start > end), which is a normal case.
  */
 @Serializable
 data class SleepSchedule(

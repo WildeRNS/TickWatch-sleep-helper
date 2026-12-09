@@ -8,25 +8,27 @@ import android.os.Build
 import android.util.Log
 import io.github.wilderens.sleepsync.shared.ScheduleWindow
 import io.github.wilderens.sleepsync.shared.SleepSchedule
+import io.github.wilderens.sleepsync.wear.R
 import io.github.wilderens.sleepsync.wear.TrackingState
 import io.github.wilderens.sleepsync.wear.dnd.DndController
 import java.util.Calendar
 
 /**
- * Планування автостарту й автозупинки трекінгу.
+ * Schedules the automatic start and stop of tracking.
  *
- * Старт робиться саме через будильник, а не одразу з ресивера: на Android 12+ запуск
- * foreground-сервісу з фону заборонений, а спрацювання точного будильника дає виняток.
+ * The start goes through an alarm rather than straight from the receiver: Android 12+ forbids
+ * starting a foreground service from the background, while an exact alarm firing grants the
+ * exemption.
  *
- * Якщо точні будильники недоступні (користувач не дав дозвіл), використовується
- * неточний `setAndAllowWhileIdle` — спрацює з похибкою, але спрацює.
+ * If exact alarms are not available (the user did not allow them), an inexact
+ * `setAndAllowWhileIdle` is used — it may be delayed, but it will fire.
  */
 class SleepScheduler(private val context: Context) {
 
     private val alarmManager = context.getSystemService(AlarmManager::class.java)
     private val store = SleepScheduleStore(context)
 
-    /** Перерахувати обидва будильники під поточний розклад, час і стан зарядки. */
+    /** Recompute both alarms for the current schedule, time and charging state. */
     fun applyCurrentState() {
         val schedule = store.load()
         TrackingState.schedule.value = schedule
@@ -37,7 +39,7 @@ class SleepScheduler(private val context: Context) {
         if (!schedule.enabled) {
             if (dnd.isApplied()) dnd.restore()
             TrackingState.nextRunMs.value = null
-            Log.i(TAG, "Автотрекінг вимкнено")
+            Log.i(TAG, "Auto tracking is off")
             return
         }
 
@@ -49,10 +51,10 @@ class SleepScheduler(private val context: Context) {
             val charging = ChargingState.isCharging(context)
             TrackingState.charging.value = charging
             if (charging) {
-                TrackingState.status.value = "Годинник на зарядці — трекінг не запущено"
-                Log.i(TAG, "Вікно активне, але годинник на зарядці")
+                TrackingState.status.value = context.getString(R.string.status_charging_refused)
+                Log.i(TAG, "Window is open, but the watch is charging")
             } else if (!TrackingState.running.value) {
-                // Старт через будильник "зараз" — це дає право підняти foreground-сервіс.
+                // Starting "now" through an alarm is what grants the foreground-service exemption.
                 scheduleAlarm(ACTION_ALARM_START, RC_START, 0)
             }
         } else {
@@ -60,8 +62,9 @@ class SleepScheduler(private val context: Context) {
             val toStart = ScheduleWindow.minutesUntilWindowStart(schedule, nowMinute)
             scheduleAlarm(ACTION_ALARM_START, RC_START, toStart)
             TrackingState.nextRunMs.value = System.currentTimeMillis() + toStart * MINUTE_MS
-            TrackingState.status.value = "Наступний старт о ${schedule.startLabel}"
-            Log.i(TAG, "Наступний старт через $toStart хв")
+            TrackingState.status.value =
+                context.getString(R.string.status_next_start, schedule.startLabel)
+            Log.i(TAG, "Next start in $toStart min")
         }
     }
 
@@ -76,7 +79,7 @@ class SleepScheduler(private val context: Context) {
             } else {
                 manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pending)
             }
-        }.onFailure { Log.e(TAG, "Не вдалося поставити будильник $action", it) }
+        }.onFailure { Log.e(TAG, "Failed to schedule alarm $action", it) }
     }
 
     private fun cancelAlarm(requestCode: Int) {
@@ -101,7 +104,8 @@ class SleepScheduler(private val context: Context) {
         private const val RC_START = 1001
         private const val RC_STOP = 1002
         private const val MINUTE_MS = 60_000L
-        /** Мінімальна затримка, щоб будильник "зараз" не спрацював до реєстрації ресивера. */
+
+        /** Minimal delay so an alarm scheduled "now" cannot fire before the receiver is registered. */
         private const val START_GRACE_MS = 2_000L
         private const val TAG = "SleepScheduler"
 

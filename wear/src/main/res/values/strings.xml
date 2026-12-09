@@ -1,4 +1,46 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">TicWatch sleep helper</string>
+
+    <!-- Statuses -->
+    <string name="status_ready">Ready to start</string>
+    <string name="status_recording">Sleep recording</string>
+    <string name="status_recording_auto">Auto sleep recording</string>
+    <string name="status_no_accelerometer">No accelerometer</string>
+    <string name="status_no_heart_rate">Running without heart rate</string>
+    <string name="status_sending">Sending to phone</string>
+    <string name="status_sent">Sent</string>
+    <string name="status_queued">Queued — will retry later</string>
+    <string name="status_stopped">Stopped</string>
+    <string name="status_permissions_granted">Permissions granted</string>
+    <string name="status_permissions_missing">BODY_SENSORS is required for heart rate</string>
+    <string name="status_charging_refused">Watch is charging — tracking not started</string>
+    <string name="status_charging_stopped">Watch is charging — recording stopped</string>
+    <string name="status_short_session">Too short session, not saved</string>
+    <string name="status_next_start">Next start at %1$s</string>
+    <string name="status_queue_empty">Queue is empty</string>
+    <string name="status_queue_sent">Queue sent</string>
+    <string name="status_queue_partial">Some sessions are still queued</string>
+
+    <!-- UI -->
+    <string name="label_auto_sleep">Auto sleep</string>
+    <string name="label_switch_state">On / off</string>
+    <string name="label_dnd">Do not disturb</string>
+    <string name="text_motion_pulse">motion: %1$d · pulse: %2$d</string>
+    <string name="text_charging">On charger — recording disabled</string>
+    <string name="text_dnd_active">Do not disturb: on</string>
+    <string name="text_sync">Sync: %1$s</string>
+    <string name="text_pending_sessions">Queued sessions: %1$d</string>
+    <string name="text_start_at">Start %1$s</string>
+    <string name="button_start_time">Start: %1$s</string>
+    <string name="button_end_time">End: %1$s</string>
+    <string name="button_start_sleep">Start sleep</string>
+    <string name="button_stop">Stop</string>
+    <string name="button_retry_send">Retry sending</string>
+    <string name="button_grant_dnd">Grant DND access</string>
+
+    <!-- Foreground service notification -->
+    <string name="notification_channel_name">Sleep tracking</string>
+    <string name="notification_title">Sleep tracking</string>
+    <string name="notification_text">Recording motion and heart rate</string>
 </resources>

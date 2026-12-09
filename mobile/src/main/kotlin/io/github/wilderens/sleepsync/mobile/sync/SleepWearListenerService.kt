@@ -12,9 +12,10 @@ import io.github.wilderens.sleepsync.shared.SleepSession
 import kotlinx.serialization.json.Json
 
 /**
- * Приймає дані з годинника через Wearable Data Layer: сесії сну і стан розкладу.
+ * Receives data from the watch over the Wearable Data Layer: sleep sessions and schedule state.
  *
- * Сервіс системний: Android сам піднімає його на повідомлення, навіть коли застосунок закритий.
+ * This is a system-bound service: Android starts it for an incoming message even when the app is
+ * closed.
  */
 class SleepWearListenerService : WearableListenerService() {
 
@@ -24,7 +25,7 @@ class SleepWearListenerService : WearableListenerService() {
         when (event.path) {
             SLEEP_SESSION_PATH -> handleSession(event)
             SLEEP_SCHEDULE_STATE_PATH -> handleSchedule(event)
-            else -> Log.d(TAG, "Ігнорую шлях ${event.path}")
+            else -> Log.d(TAG, "Ignoring path ${event.path}")
         }
     }
 
@@ -33,9 +34,9 @@ class SleepWearListenerService : WearableListenerService() {
             json.decodeFromString(SleepSession.serializer(), String(event.data, Charsets.UTF_8))
         }.onSuccess { session ->
             SleepRepository.get(applicationContext).upsert(session)
-            Log.i(TAG, "Отримано сесію ${session.sessionId} з ${event.sourceNodeId}")
+            Log.i(TAG, "Session ${session.sessionId} received from ${event.sourceNodeId}")
         }.onFailure {
-            Log.e(TAG, "Не вдалося розібрати сесію з ${event.sourceNodeId}", it)
+            Log.e(TAG, "Failed to parse a session from ${event.sourceNodeId}", it)
         }
     }
 
@@ -44,9 +45,9 @@ class SleepWearListenerService : WearableListenerService() {
             json.decodeFromString(SleepSchedule.serializer(), String(event.data, Charsets.UTF_8))
         }.onSuccess { schedule ->
             SettingsRepository.get(applicationContext).onRemoteState(schedule)
-            Log.i(TAG, "Розклад з годинника: $schedule")
+            Log.i(TAG, "Schedule from the watch: $schedule")
         }.onFailure {
-            Log.e(TAG, "Не вдалося розібрати розклад з ${event.sourceNodeId}", it)
+            Log.e(TAG, "Failed to parse a schedule from ${event.sourceNodeId}", it)
         }
     }
 

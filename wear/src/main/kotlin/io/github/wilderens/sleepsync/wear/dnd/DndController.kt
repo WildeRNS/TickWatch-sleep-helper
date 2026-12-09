@@ -7,13 +7,13 @@ import android.provider.Settings
 import android.util.Log
 
 /**
- * Керування системним «Не турбувати» під час сну.
+ * Controls the system "Do not disturb" mode during sleep.
  *
- * Перед увімкненням зберігає попередній фільтр переривань і повертає саме його після сну,
- * щоб не вимикати DND, який людина увімкнула власноруч.
+ * Before enabling it stores the previous interruption filter and restores exactly that one after
+ * sleep, so a DND the user turned on manually is not switched off behind their back.
  *
- * Потрібен спеціальний доступ ACCESS_NOTIFICATION_POLICY — його видає лише користувач
- * у системних налаштуваннях, програмно (`pm grant`) він не надається.
+ * Requires the special ACCESS_NOTIFICATION_POLICY access: only the user can grant it in system
+ * settings, it cannot be granted programmatically with `pm grant`.
  */
 class DndController(context: Context) {
 
@@ -30,11 +30,11 @@ class DndController(context: Context) {
 
     fun isApplied(): Boolean = prefs.getBoolean(KEY_APPLIED, false)
 
-    /** Вмикає «Не турбувати». Повертає true, якщо режим справді активний. */
+    /** Turns "Do not disturb" on. Returns true if the mode is really active. */
     fun enable(): Boolean {
         val manager = notificationManager ?: return false
         if (!manager.isNotificationPolicyAccessGranted) {
-            Log.w(TAG, "Немає доступу до політики сповіщень")
+            Log.w(TAG, "No notification policy access")
             return false
         }
         if (isApplied()) return true
@@ -47,23 +47,23 @@ class DndController(context: Context) {
             manager.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_NONE)
             manager.currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_NONE
         }.getOrElse {
-            Log.e(TAG, "Не вдалося увімкнути DND", it)
+            Log.e(TAG, "Failed to enable DND", it)
             prefs.edit().putBoolean(KEY_APPLIED, false).apply()
             false
         }
     }
 
-    /** Повертає фільтр, який був до сну. Безпечно викликати кілька разів. */
+    /** Restores the filter that was active before sleep. Safe to call repeatedly. */
     fun restore() {
         if (!isApplied()) return
         val manager = notificationManager
         val previous = prefs.getInt(KEY_PREVIOUS_FILTER, NotificationManager.INTERRUPTION_FILTER_ALL)
         if (manager != null && manager.isNotificationPolicyAccessGranted) {
             runCatching { manager.setInterruptionFilter(previous) }
-                .onFailure { Log.e(TAG, "Не вдалося відновити DND", it) }
+                .onFailure { Log.e(TAG, "Failed to restore DND", it) }
         }
         prefs.edit().putBoolean(KEY_APPLIED, false).apply()
-        Log.i(TAG, "DND відновлено до фільтра $previous")
+        Log.i(TAG, "DND restored to filter $previous")
     }
 
     private companion object {

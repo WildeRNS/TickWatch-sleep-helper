@@ -34,13 +34,13 @@ import kotlinx.coroutines.launch
 import java.util.UUID
 
 /**
- * Foreground-сервіс, який тримає збір сенсорів протягом ночі.
+ * Foreground service that keeps the sensor pipeline alive overnight.
  *
- * Wear OS не дає слухати акселерометр/пульсометр у фоні без foreground-сервісу,
- * тому сервіс показує постійне сповіщення та тримає частковий wake lock.
+ * Wear OS does not deliver accelerometer/heart-rate callbacks in the background without a
+ * foreground service, so the service shows an ongoing notification and holds a partial wake lock.
  *
- * Сервіс не працює, поки годинник на зарядці: старт у такому стані відхиляється,
- * а якщо поставити годинник на зарядку посеред ночі — сесія завершується й зберігається.
+ * The service never runs while the watch is charging: a start in that state is refused, and if the
+ * charger is plugged in mid-session the session is finished and saved.
  */
 class SleepTrackingService : LifecycleService() {
 
@@ -53,26 +53,26 @@ class SleepTrackingService : LifecycleService() {
     private var powerReceiverRegistered = false
 
     /**
-     * Скоуп, не прив'язаний до життєвого циклу сервісу.
+     * Scope that is not tied to the service lifecycle.
      *
-     * Зупинка трекінгу має встигнути зберегти сесію і надіслати її на телефон, тому
-     * `stopSelf()` викликається лише після завершення цієї роботи (див. [stopTracking]).
+     * Stopping tracking must be able to save the session and send it to the phone, so
+     * `stopSelf()` is only called after that work completes (see [stopTracking]).
      */
     private val workScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
     /**
-     * Страховка на випадок пропущеної події живлення: раз на хвилину перевіряємо,
-     * чи годинник не поставили на зарядку, і завершуємо сесію.
+     * Safety net for a missed power event: once a minute, check whether the watch was put on the
+     * charger and finish the session if it was.
      */
     private val chargeGuard = object : Runnable {
         override fun run() {
             if (!TrackingState.running.value) return
             if (ChargingState.isCharging(this@SleepTrackingService)) {
                 TrackingState.charging.value = true
-                Log.i(TAG, "Годинник на зарядці — завершую сесію (періодична перевірка)")
-                stopTracking(reason = "Годинник на зарядці — запис зупинено")
+                Log.i(TAG, "Watch is charging — finishing the session (periodic check)")
+                stopTracking(reason = getString(R.string.status_charging_stopped))
             } else {
                 mainHandler.postDelayed(this, CHARGE_CHECK_MS)
             }
@@ -84,12 +84,12 @@ class SleepTrackingService : LifecycleService() {
             when (intent.action) {
                 Intent.ACTION_POWER_CONNECTED -> {
                     if (TrackingState.running.value) {
-                        Log.i(TAG, "Годинник на зарядці — завершую сесію")
-                        stopTracking(reason = "Годинник на зарядці — запис зупинено")
+                        Log.i(TAG, "Watch is charging — finishing the session")
+                        stopTracking(reason = getString(R.string.status_charging_stopped))
                     }
                 }
                 Intent.ACTION_POWER_DISCONNECTED -> {
-                    Log.i(TAG, "Знято з зарядки — перевіряю розклад")
+                    Log.i(TAG, "Charger disconnected — re-evaluating the schedule")
                     SleepScheduler(this@SleepTrackingService).applyCurrentState()
                 }
             }
@@ -111,7 +111,7 @@ class SleepTrackingService : LifecycleService() {
             ACTION_START -> startTracking(auto = intent.getBooleanExtra(EXTRA_AUTO, false))
             ACTION_FLUSH -> flushQueue()
             else -> {
-                // Перезапуск системою без інтенту: відновлюємось лише якщо зараз вікно сну.
+                // System restart without an intent: resume only if the sleep window is open now.
                 val schedule = SleepScheduleStore(this).load()
                 val inWindow = schedule.enabled &&
                     ScheduleWindow.isWithin(schedule, SleepScheduler.currentMinuteOfDay())
@@ -132,8 +132,8 @@ class SleepTrackingService : LifecycleService() {
 
         if (ChargingState.isCharging(this)) {
             TrackingState.charging.value = true
-            TrackingState.status.value = "Годинник на зарядці — трекінг не запущено"
-            Log.i(TAG, "Відмова від старту: годинник на зарядці")
+            TrackingState.status.value = getString(R.string.status_charging_refused)
+            Log.i(TAG, "Start refused: the watch is charging")
             shutdown()
             return
         }
@@ -156,7 +156,7 @@ class SleepTrackingService : LifecycleService() {
                 newDetector.addPulse(ts, bpm)
                 pulseCount++
                 TrackingState.pulseSamples.value = pulseCount
-                Log.d(TAG, "Пульс: $bpm")
+                Log.d(TAG, "Pulse: $bpm")
             },
         )
         collector = newCollector
@@ -171,12 +171,12 @@ class SleepTrackingService : LifecycleService() {
         mainHandler.removeCallbacks(chargeGuard)
         mainHandler.postDelayed(chargeGuard, CHARGE_CHECK_MS)
         TrackingState.status.value = when {
-            !started -> "Немає акселерометра"
-            !newCollector.hasHeartRate -> "Працює без пульсометра"
-            auto -> "Автозапис сну"
-            else -> "Запис сну"
+            !started -> getString(R.string.status_no_accelerometer)
+            !newCollector.hasHeartRate -> getString(R.string.status_no_heart_rate)
+            auto -> getString(R.string.status_recording_auto)
+            else -> getString(R.string.status_recording)
         }
-        Log.i(TAG, "Трекінг стартував (auto=$auto), акселерометр=$started, пульс=${newCollector.hasHeartRate}")
+        Log.i(TAG, "Tracking started (auto=$auto), accelerometer=$started, heartRate=${newCollector.hasHeartRate}")
     }
 
     private fun applyDndPolicy() {
@@ -188,7 +188,7 @@ class SleepTrackingService : LifecycleService() {
             if (dnd.isApplied()) dnd.restore()
             false
         }
-        Log.i(TAG, "DND під час сну: ${TrackingState.dndActive.value}")
+        Log.i(TAG, "DND during sleep: ${TrackingState.dndActive.value}")
     }
 
     private fun stopTracking(reason: String? = null) {
@@ -211,61 +211,65 @@ class SleepTrackingService : LifecycleService() {
                 try {
                     finishSession(activeDetector, startedAt, System.currentTimeMillis(), reason)
                 } catch (t: Throwable) {
-                    Log.e(TAG, "Не вдалося завершити сесію", t)
+                    Log.e(TAG, "Failed to finish the session", t)
                 } finally {
                     shutdown()
                 }
             }
         } else {
-            TrackingState.status.value = reason ?: "Зупинено"
+            TrackingState.status.value = reason ?: getString(R.string.status_stopped)
             shutdown()
         }
     }
 
     private suspend fun finishSession(detector: SleepDetector, startMs: Long, endMs: Long, reason: String?) {
         if (endMs - startMs < MIN_SESSION_MS) {
-            TrackingState.status.value = reason?.let { "$it. Сесія занадто коротка" }
-                ?: "Занадто коротка сесія, не збережено"
+            val short = getString(R.string.status_short_session)
+            TrackingState.status.value = reason?.let { "$it. $short" } ?: short
             SleepScheduler(this).applyCurrentState()
             return
         }
         val session = detector.buildSession(UUID.randomUUID().toString(), startMs, endMs)
         Log.i(
             TAG,
-            "Сесія ${session.sessionId}: рух=${detector.motionCount()}, пульс=${detector.pulseCount()}, " +
-                "сегментів=${session.segments.size}",
+            "Session ${session.sessionId}: motion=${detector.motionCount()}, pulse=${detector.pulseCount()}, " +
+                "segments=${session.segments.size}",
         )
         val queue = PendingQueue(this)
         queue.add(session)
         TrackingState.pendingSessions.value = queue.size()
-        TrackingState.status.value = "Надсилаю на телефон"
+        TrackingState.status.value = getString(R.string.status_sending)
         val delivered = SleepSender(this).send(session)
         if (delivered) {
             val remaining = queue.all().filterNot { it.sessionId == session.sessionId }
             queue.replace(remaining)
             TrackingState.lastSyncMs.value = System.currentTimeMillis()
-            TrackingState.status.value = "Надіслано"
+            TrackingState.status.value = getString(R.string.status_sent)
         } else {
-            TrackingState.status.value = "Чекає на телефон"
+            TrackingState.status.value = getString(R.string.status_queued)
         }
         TrackingState.pendingSessions.value = queue.size()
         SleepScheduler(this).applyCurrentState()
     }
 
-    /** Повторна спроба доставити все, що накопичилось у черзі (виклик з UI). */
+    /** Retry delivery of everything queued so far (called from the UI). */
     private fun flushQueue() {
         workScope.launch {
             val queue = PendingQueue(this@SleepTrackingService)
             val sender = SleepSender(this@SleepTrackingService)
             val pending = queue.all()
             if (pending.isEmpty()) {
-                TrackingState.status.value = "Черга порожня"
+                TrackingState.status.value = getString(R.string.status_queue_empty)
                 return@launch
             }
             val left = pending.filterNot { sender.send(it) }
             queue.replace(left)
             TrackingState.pendingSessions.value = left.size
-            TrackingState.status.value = if (left.isEmpty()) "Чергу відправлено" else "Частина в черзі"
+            TrackingState.status.value = if (left.isEmpty()) {
+                getString(R.string.status_queue_sent)
+            } else {
+                getString(R.string.status_queue_partial)
+            }
             if (left.size < pending.size) TrackingState.lastSyncMs.value = System.currentTimeMillis()
         }
     }
@@ -301,8 +305,8 @@ class SleepTrackingService : LifecycleService() {
 
     private fun buildNotification() = NotificationCompat.Builder(this, CHANNEL_ID)
         .setSmallIcon(R.drawable.ic_sleep)
-        .setContentTitle("Запис сну")
-        .setContentText("Сенсори годинника активні")
+        .setContentTitle(getString(R.string.notification_title))
+        .setContentText(getString(R.string.notification_text))
         .setOngoing(true)
         .setContentIntent(
             PendingIntent.getActivity(
@@ -316,9 +320,10 @@ class SleepTrackingService : LifecycleService() {
 
     private fun createChannel() {
         val manager = getSystemService(NotificationManager::class.java)
+        // Re-creating the channel with the same id updates its name after a locale change.
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "Трекінг сну",
+            getString(R.string.notification_channel_name),
             NotificationManager.IMPORTANCE_LOW,
         ).apply { setShowBadge(false) }
         manager.createNotificationChannel(channel)
@@ -337,7 +342,7 @@ class SleepTrackingService : LifecycleService() {
         wakeLock = null
     }
 
-    /** Гасить foreground-режим і сам сервіс — викликається лише після збереження й відправки. */
+    /** Drops the foreground state and stops the service — only after saving and sending. */
     private fun shutdown() {
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -351,7 +356,7 @@ class SleepTrackingService : LifecycleService() {
                 val snapshot = activeDetector.buildSession(UUID.randomUUID().toString(), sessionStartedAt, endMs)
                 PendingQueue(this).add(snapshot)
                 TrackingState.pendingSessions.value = PendingQueue(this).size()
-                Log.i(TAG, "onDestroy: збережено часткову сесію ${snapshot.sessionId}")
+                Log.i(TAG, "onDestroy: partial session saved ${snapshot.sessionId}")
             }
         }
         mainHandler.removeCallbacks(chargeGuard)
@@ -378,7 +383,7 @@ class SleepTrackingService : LifecycleService() {
         private const val MAX_SESSION_MS = 12 * 60 * 60_000L
         private const val CHARGE_CHECK_MS = 60_000L
 
-        /** Ручний старт з UI. */
+        /** Manual start from the UI. */
         fun start(context: Context) {
             val intent = Intent(context, SleepTrackingService::class.java)
                 .setAction(ACTION_START)
@@ -387,17 +392,17 @@ class SleepTrackingService : LifecycleService() {
         }
 
         /**
-         * Автоматичний старт за розкладом.
+         * Scheduled auto start.
          *
-         * Викликається з ресивера будильника: спрацювання точного будильника дає
-         * виняток із заборони піднімати foreground-сервіс з фону.
+         * Called from the alarm receiver: an exact alarm firing grants the exemption from the
+         * Android 12+ ban on starting a foreground service from the background.
          */
         fun startAuto(context: Context) {
             val intent = Intent(context, SleepTrackingService::class.java)
                 .setAction(ACTION_START)
                 .putExtra(EXTRA_AUTO, true)
             runCatching { context.startForegroundService(intent) }
-                .onFailure { Log.e("SleepTrackingService", "Не вдалося стартувати автотрекінг", it) }
+                .onFailure { Log.e("SleepTrackingService", "Failed to start auto tracking", it) }
         }
 
         fun stop(context: Context) {
@@ -405,15 +410,15 @@ class SleepTrackingService : LifecycleService() {
             context.startService(intent)
         }
 
-        /** Зупинка за розкладом або через зарядку; безпечна, навіть якщо сервіс не запущений. */
+        /** Scheduled or charger-driven stop; safe even if the service is not running. */
         fun stopAuto(context: Context) {
             if (!TrackingState.running.value) return
             val intent = Intent(context, SleepTrackingService::class.java).setAction(ACTION_STOP)
             runCatching { context.startService(intent) }
-                .onFailure { Log.e("SleepTrackingService", "Не вдалося зупинити трекінг", it) }
+                .onFailure { Log.e("SleepTrackingService", "Failed to stop tracking", it) }
         }
 
-        /** Повторити доставку накопичених сесій. */
+        /** Retry delivery of the queued sessions. */
         fun flush(context: Context) {
             val intent = Intent(context, SleepTrackingService::class.java).setAction(ACTION_FLUSH)
             context.startService(intent)

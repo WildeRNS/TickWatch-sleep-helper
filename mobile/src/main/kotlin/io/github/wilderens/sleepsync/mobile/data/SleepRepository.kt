@@ -11,10 +11,10 @@ import kotlinx.serialization.json.Json
 import java.io.File
 
 /**
- * Сховище сесій сну на телефоні: один JSON-файл у приватному каталозі застосунку.
+ * Sleep session storage on the phone: a single JSON file in the app's private directory.
  *
- * Свідомо без Room: для переліку нічних сесій (один запис на добу) цього достатньо,
- * а залежність від KSP/компілятора анотацій тут не виправдана.
+ * Deliberately without Room: for a list of nightly sessions (one record per day) this is enough,
+ * and an annotation-processor dependency would not be justified here.
  */
 class SleepRepository private constructor(context: Context) {
 
@@ -38,7 +38,7 @@ class SleepRepository private constructor(context: Context) {
         val sorted = current.sortedByDescending { it.startUtcMs }
         _sessions.value = sorted
         writeToDisk(sorted)
-        Log.i(TAG, "Збережено сесію ${session.sessionId}, всього ${sorted.size}")
+        Log.i(TAG, "Stored session ${session.sessionId}, ${sorted.size} total")
     }
 
     @Synchronized
@@ -52,7 +52,7 @@ class SleepRepository private constructor(context: Context) {
         if (!file.exists()) return emptyList()
         return runCatching { json.decodeFromString(listSerializer, file.readText()) }
             .getOrElse {
-                Log.e(TAG, "Файл сесій пошкоджено, починаю з нуля", it)
+                Log.e(TAG, "Session file is corrupted, starting empty", it)
                 emptyList()
             }
             .sortedByDescending { it.startUtcMs }
@@ -60,7 +60,7 @@ class SleepRepository private constructor(context: Context) {
 
     private fun writeToDisk(sessions: List<SleepSession>) {
         runCatching { file.writeText(json.encodeToString(listSerializer, sessions)) }
-            .onFailure { Log.e(TAG, "Не вдалося записати сесії", it) }
+            .onFailure { Log.e(TAG, "Failed to write sessions", it) }
     }
 
     companion object {

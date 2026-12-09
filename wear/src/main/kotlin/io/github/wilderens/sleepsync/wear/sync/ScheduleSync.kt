@@ -8,7 +8,7 @@ import io.github.wilderens.sleepsync.shared.SleepSchedule
 import kotlinx.coroutines.tasks.await
 import kotlinx.serialization.json.Json
 
-/** Публікує актуальний розклад на телефон. Годинник — джерело істини. */
+/** Publishes the current schedule to the phone. The watch is the source of truth. */
 class ScheduleSync(private val context: Context) {
 
     private val json = Json { encodeDefaults = true }
@@ -18,17 +18,17 @@ class ScheduleSync(private val context: Context) {
         try {
             val nodes = Wearable.getNodeClient(context).connectedNodes.await()
             if (nodes.isEmpty()) {
-                Log.i(TAG, "Немає підключених вузлів — розклад лишиться локальним")
+                Log.i(TAG, "No connected nodes — the schedule stays local")
                 return
             }
             nodes.forEach { node ->
                 val result = Wearable.getMessageClient(context)
                     .sendMessage(node.id, SLEEP_SCHEDULE_STATE_PATH, payload)
                     .await()
-                Log.i(TAG, "Розклад надіслано на ${node.displayName}: $result")
+                Log.i(TAG, "Schedule sent to ${node.displayName}: $result")
             }
         } catch (t: Throwable) {
-            Log.e(TAG, "Не вдалося надіслати розклад", t)
+            Log.e(TAG, "Failed to send the schedule", t)
         }
     }
 

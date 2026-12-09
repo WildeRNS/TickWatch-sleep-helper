@@ -14,7 +14,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 
-/** Приймає зміни розкладу з телефона і відповідає актуальним станом. */
+/** Applies schedule changes coming from the phone and answers with the current state. */
 class ScheduleListenerService : WearableListenerService() {
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -27,16 +27,16 @@ class ScheduleListenerService : WearableListenerService() {
                 val updated = runCatching {
                     json.decodeFromString(SleepSchedule.serializer(), String(event.data, Charsets.UTF_8))
                 }.getOrElse {
-                    Log.e(TAG, "Некоректний розклад з ${event.sourceNodeId}", it)
+                    Log.e(TAG, "Invalid schedule from ${event.sourceNodeId}", it)
                     return
                 }
-                Log.i(TAG, "Отримано розклад з телефона: $updated")
+                Log.i(TAG, "Schedule received from the phone: $updated")
                 coordinator.apply(updated)
                 scope.launch { coordinator.publish(updated) }
             }
 
             SLEEP_SCHEDULE_REQUEST_PATH -> {
-                Log.i(TAG, "Телефон просить розклад")
+                Log.i(TAG, "The phone asks for the schedule")
                 SleepScheduler(applicationContext).applyCurrentState()
                 scope.launch { coordinator.publish() }
             }

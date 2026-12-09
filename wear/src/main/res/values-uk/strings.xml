@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TicWatch sleep helper</string>
+
+    <!-- Статуси -->
+    <string name="status_ready">Готово до запуску</string>
+    <string name="status_recording">Запис сну</string>
+    <string name="status_recording_auto">Автозапис сну</string>
+    <string name="status_no_accelerometer">Немає акселерометра</string>
+    <string name="status_no_heart_rate">Працює без пульсометра</string>
+    <string name="status_sending">Надсилаю на телефон</string>
+    <string name="status_sent">Надіслано</string>
+    <string name="status_queued">У черзі — повторю пізніше</string>
+    <string name="status_stopped">Зупинено</string>
+    <string name="status_permissions_granted">Дозволи надано</string>
+    <string name="status_permissions_missing">Без BODY_SENSORS пульс недоступний</string>
+    <string name="status_charging_refused">Годинник на зарядці — трекінг не запущено</string>
+    <string name="status_charging_stopped">Годинник на зарядці — запис зупинено</string>
+    <string name="status_short_session">Занадто коротка сесія, не збережено</string>
+    <string name="status_next_start">Наступний старт о %1$s</string>
+    <string name="status_queue_empty">Черга порожня</string>
+    <string name="status_queue_sent">Чергу відправлено</string>
+    <string name="status_queue_partial">Частина в черзі</string>
+
+    <!-- UI -->
+    <string name="label_auto_sleep">Автоматичний сон</string>
+    <string name="label_switch_state">Увімкнено / вимкнено</string>
+    <string name="label_dnd">Не турбувати</string>
+    <string name="text_motion_pulse">рух: %1$d · пульс: %2$d</string>
+    <string name="text_charging">На зарядці — запис вимкнено</string>
+    <string name="text_dnd_active">Не турбувати: увімкнено</string>
+    <string name="text_sync">Синхро: %1$s</string>
+    <string name="text_pending_sessions">У черзі сесій: %1$d</string>
+    <string name="text_start_at">Старт %1$s</string>
+    <string name="button_start_time">Початок: %1$s</string>
+    <string name="button_end_time">Кінець: %1$s</string>
+    <string name="button_start_sleep">Почати сон</string>
+    <string name="button_stop">Зупинити</string>
+    <string name="button_retry_send">Повторити відправку</string>
+    <string name="button_grant_dnd">Дати доступ до DND</string>
+
+    <!-- Сповіщення foreground-сервісу -->
+    <string name="notification_channel_name">Трекінг сну</string>
+    <string name="notification_title">Трекінг сну</string>
+    <string name="notification_text">Запис руху й пульсу</string>
+</resources>

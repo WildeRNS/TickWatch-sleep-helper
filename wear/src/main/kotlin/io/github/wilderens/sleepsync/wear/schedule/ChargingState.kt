@@ -7,12 +7,12 @@ import android.os.BatteryManager
 import android.util.Log
 
 /**
- * Стан зарядки годинника: на зарядці сон не відслідковується.
+ * Charging state of the watch: sleep is not tracked while it charges.
  *
- * «На зарядці» визначається за фактом підключеного живлення (`EXTRA_PLUGGED`), а не лише за
- * статусом `BATTERY_STATUS_CHARGING`: на Wear OS живлення є, а статус може лишатись
- * `DISCHARGING` (наприклад, коли зарядка повільна або щойно підключена). Саме цей випадок
- * давав старт трекінгу на зарядці.
+ * "Charging" is decided by the fact that power is plugged in (`EXTRA_PLUGGED`), not only by
+ * `BATTERY_STATUS_CHARGING`: on Wear OS power may be connected while the status still reads
+ * `DISCHARGING` (slow charger, or just plugged in). That case used to let tracking start on the
+ * charger.
  */
 object ChargingState {
 
@@ -27,7 +27,7 @@ object ChargingState {
             val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
                 status == BatteryManager.BATTERY_STATUS_FULL
             if (pluggedIn || charging) {
-                Log.d(TAG, "На зарядці: plugged=$plugged, status=$status")
+                Log.d(TAG, "On charger: plugged=$plugged, status=$status")
                 return true
             }
         }

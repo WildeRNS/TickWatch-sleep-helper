@@ -10,7 +10,7 @@ class SleepDetectorTest {
 
     private val minute = 60_000L
 
-    /** Годує детектор синтетичними даними: рух заданої амплітуди, пульс із шумом. */
+    /** Feeds the detector synthetic data: movement of a given amplitude and noisy heart rate. */
     private fun SleepDetector.feed(
         startMs: Long,
         durationMs: Long,
@@ -28,7 +28,7 @@ class SleepDetectorTest {
     }
 
     @Test
-    fun `спокійна ніч дає сесію зі сном і без неспання`() {
+    fun `a calm night produces sleep without wake`() {
         val start = 1_700_000_000_000L
         val detector = SleepDetector()
         detector.feed(start, 120 * minute, noiseAmplitude = 0.02f, bpm = 55)
@@ -38,14 +38,14 @@ class SleepDetectorTest {
         assertEquals(120 * minute, session.durationMs)
         assertTrue(session.segments.isNotEmpty())
         assertTrue(
-            "Очікували сон, отримали ${session.timeInStageMs}",
+            "Expected sleep, got ${session.timeInStageMs}",
             session.timeInStageMs.getOrDefault(SleepStage.AWAKE, 0L) < 10 * minute,
         )
         assertTrue(session.avgHeartRate in 50..60)
     }
 
     @Test
-    fun `активна фаза на початку розпізнається як неспання`() {
+    fun `an active phase at the start is recognised as wake`() {
         val start = 1_700_000_000_000L
         val detector = SleepDetector()
         detector.feed(start, 60 * minute, noiseAmplitude = 3.0f, bpm = 75)
@@ -55,16 +55,16 @@ class SleepDetectorTest {
         val awake = session.timeInStageMs.getOrDefault(SleepStage.AWAKE, 0L)
         val asleep = session.timeInStageMs.filterKeys { it != SleepStage.AWAKE }.values.sum()
 
-        assertTrue("Неспання має бути присутнім: $awake", awake >= 55 * minute)
-        assertTrue("Сон має бути присутнім: $asleep", asleep >= 55 * minute)
+        assertTrue("Wake should be present: $awake", awake >= 55 * minute)
+        assertTrue("Sleep should be present: $asleep", asleep >= 55 * minute)
         assertTrue(
-            "Перший сегмент має бути AWAKE, а не ${session.segments.first().stage}",
+            "The first segment should be AWAKE, not ${session.segments.first().stage}",
             session.segments.first().stage == SleepStage.AWAKE,
         )
     }
 
     @Test
-    fun `низький пульс і тиша дають глибокий сон`() {
+    fun `low heart rate and silence give deep sleep`() {
         val start = 1_700_000_000_000L
         val detector = SleepDetector()
         detector.feed(start, 90 * minute, noiseAmplitude = 0.015f, bpm = 62)
@@ -73,13 +73,13 @@ class SleepDetectorTest {
         val session = detector.buildSession("s3", start, start + 150 * minute)
 
         assertTrue(
-            "Глибокий сон не знайдено: ${session.timeInStageMs}",
+            "Deep sleep not found: ${session.timeInStageMs}",
             session.timeInStageMs.getOrDefault(SleepStage.DEEP, 0L) > 20 * minute,
         )
     }
 
     @Test
-    fun `порожня сесія не падає`() {
+    fun `an empty session does not crash`() {
         val start = 1_700_000_000_000L
         val session = SleepDetector().buildSession("empty", start, start + 30 * minute)
         assertTrue(session.segments.isNotEmpty())

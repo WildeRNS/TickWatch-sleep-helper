@@ -13,11 +13,11 @@ import kotlinx.coroutines.tasks.await
 import kotlinx.serialization.json.Json
 
 /**
- * Розклад автотрекінгу на телефоні.
+ * Auto tracking schedule on the phone.
  *
- * Джерело істини — годинник: тут лише кеш останнього відомого стану. Зміни з телефона
- * летять на годинник; якщо його немає в мережі, зміна лишається локальною і позначається
- * як несинхронізована.
+ * The watch is the source of truth: this is only a cache of the last known state. Edits made here
+ * are pushed to the watch; if the watch is offline the change stays local and is flagged as not
+ * synced.
  */
 class SettingsRepository private constructor(context: Context) {
 
@@ -40,7 +40,7 @@ class SettingsRepository private constructor(context: Context) {
             .getOrElse { SleepSchedule() }
     }
 
-    /** Локальна зміна з UI: зберігаємо одразу, синхронізуємо окремо. */
+    /** Local edit from the UI: persisted immediately, synced separately. */
     fun updateLocal(schedule: SleepSchedule) {
         _schedule.value = schedule
         prefs.edit()
@@ -50,7 +50,7 @@ class SettingsRepository private constructor(context: Context) {
         _synced.value = false
     }
 
-    /** Стан, який надіслав годинник — він головніший за локальний. */
+    /** State reported by the watch — it wins over the local copy. */
     fun onRemoteState(schedule: SleepSchedule) {
         _schedule.value = schedule
         prefs.edit()
@@ -76,7 +76,7 @@ class SettingsRepository private constructor(context: Context) {
     private suspend fun sendToNodes(path: String, payload: ByteArray): Boolean = try {
         val nodes = Wearable.getNodeClient(appContext).connectedNodes.await()
         if (nodes.isEmpty()) {
-            Log.i(TAG, "Немає підключених вузлів для $path")
+            Log.i(TAG, "No connected nodes for $path")
             false
         } else {
             var ok = false
@@ -84,13 +84,13 @@ class SettingsRepository private constructor(context: Context) {
                 Wearable.getMessageClient(appContext)
                     .sendMessage(node.id, path, payload)
                     .await()
-                Log.i(TAG, "$path надіслано на ${node.displayName}")
+                Log.i(TAG, "$path sent to ${node.displayName}")
                 ok = true
             }
             ok
         }
     } catch (t: Throwable) {
-        Log.e(TAG, "Не вдалося надіслати $path", t)
+        Log.e(TAG, "Failed to send $path", t)
         false
     }
 

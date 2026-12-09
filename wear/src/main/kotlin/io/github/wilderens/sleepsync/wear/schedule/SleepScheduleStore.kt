@@ -4,7 +4,7 @@ import android.content.Context
 import io.github.wilderens.sleepsync.shared.SleepSchedule
 import kotlinx.serialization.json.Json
 
-/** Збереження розкладу автотрекінгу на годиннику (джерело істини — саме годинник). */
+/** Persistence of the auto tracking schedule on the watch (the watch is the source of truth). */
 class SleepScheduleStore(context: Context) {
 
     private val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

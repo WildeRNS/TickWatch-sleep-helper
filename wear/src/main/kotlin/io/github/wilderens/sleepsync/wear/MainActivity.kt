@@ -24,6 +24,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -85,15 +86,14 @@ fun WearApp() {
     val charging by TrackingState.charging.collectAsStateWithLifecycle()
     val dndActive by TrackingState.dndActive.collectAsStateWithLifecycle()
 
+    val grantedStatus = stringResource(R.string.status_permissions_granted)
+    val missingStatus = stringResource(R.string.status_permissions_missing)
+
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { grants ->
         val bodySensors = grants[Manifest.permission.BODY_SENSORS] ?: false
-        TrackingState.status.value = if (bodySensors) {
-            "Дозволи надано"
-        } else {
-            "Без BODY_SENSORS пульс недоступний"
-        }
+        TrackingState.status.value = if (bodySensors) grantedStatus else missingStatus
     }
 
     fun persist(updated: SleepSchedule) {
@@ -137,59 +137,75 @@ fun WearApp() {
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
-                    text = "Sleep helper",
+                    text = stringResource(R.string.app_name),
                     style = MaterialTheme.typography.titleMedium,
                     textAlign = TextAlign.Center,
                 )
                 Text(
-                    text = status,
+                    text = status.ifEmpty { stringResource(R.string.status_ready) },
                     style = MaterialTheme.typography.bodySmall,
                     textAlign = TextAlign.Center,
                 )
                 if (running) {
-                    Text(text = "рух: $motion · пульс: $pulse", style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        text = stringResource(R.string.text_motion_pulse, motion, pulse),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
                 if (charging) {
-                    Text(text = "На зарядці — запис вимкнено", style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        text = stringResource(R.string.text_charging),
+                        style = MaterialTheme.typography.bodySmall,
+                        textAlign = TextAlign.Center,
+                    )
                 }
                 if (dndActive) {
-                    Text(text = "Не турбувати: увімкнено", style = MaterialTheme.typography.bodySmall)
+                    Text(text = stringResource(R.string.text_dnd_active), style = MaterialTheme.typography.bodySmall)
                 }
                 lastSync?.let {
                     Text(
-                        text = "Синхро: ${SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(it))}",
+                        text = stringResource(
+                            R.string.text_sync,
+                            SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(it)),
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
                 if (pending > 0) {
-                    Text(text = "У черзі сесій: $pending", style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        text = stringResource(R.string.text_pending_sessions, pending),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
 
-                Text(text = "Автоматичний сон", style = MaterialTheme.typography.bodySmall)
+                Text(text = stringResource(R.string.label_auto_sleep), style = MaterialTheme.typography.bodySmall)
                 SwitchButton(
                     checked = schedule.enabled,
                     onCheckedChange = { enabled -> persist(schedule.copy(enabled = enabled)) },
-                    label = { Text("Увімкнено / вимкнено") },
+                    label = { Text(stringResource(R.string.label_switch_state)) },
                 )
                 Button(onClick = { pickerTarget = TimeTarget.START }) {
-                    Text("Початок: ${schedule.startLabel}")
+                    Text(stringResource(R.string.button_start_time, schedule.startLabel))
                 }
                 Button(onClick = { pickerTarget = TimeTarget.END }) {
-                    Text("Кінець: ${schedule.endLabel}")
+                    Text(stringResource(R.string.button_end_time, schedule.endLabel))
                 }
                 nextRun?.let {
                     Text(
-                        text = "Старт ${SimpleDateFormat("d MMM HH:mm", Locale.getDefault()).format(Date(it))}",
+                        text = stringResource(
+                            R.string.text_start_at,
+                            SimpleDateFormat("d MMM HH:mm", Locale.getDefault()).format(Date(it)),
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                         textAlign = TextAlign.Center,
                     )
                 }
 
-                Text(text = "Не турбувати під час сну", style = MaterialTheme.typography.bodySmall)
+                Text(text = stringResource(R.string.label_dnd), style = MaterialTheme.typography.bodySmall)
                 SwitchButton(
                     checked = schedule.dndWhileSleeping,
                     onCheckedChange = { dndEnabled -> persist(schedule.copy(dndWhileSleeping = dndEnabled)) },
-                    label = { Text("Не турбувати") },
+                    label = { Text(stringResource(R.string.label_dnd)) },
                 )
                 if (!dndAccess) {
                     Button(
@@ -198,7 +214,7 @@ fun WearApp() {
                             dndAccess = dnd.hasAccess()
                         },
                     ) {
-                        Text("Дати доступ до DND")
+                        Text(stringResource(R.string.button_grant_dnd))
                     }
                 }
 
@@ -219,10 +235,12 @@ fun WearApp() {
                         }
                     },
                 ) {
-                    Text(if (running) "Зупинити" else "Почати сон")
+                    Text(stringResource(if (running) R.string.button_stop else R.string.button_start_sleep))
                 }
                 if (pending > 0) {
-                    Button(onClick = { SleepTrackingService.flush(context) }) { Text("Повторити відправку") }
+                    Button(onClick = { SleepTrackingService.flush(context) }) {
+                        Text(stringResource(R.string.button_retry_send))
+                    }
                 }
             }
         }

@@ -7,13 +7,13 @@ import io.github.wilderens.sleepsync.shared.SleepStageSegment
 import kotlin.math.abs
 import kotlin.math.sqrt
 
-/** Один відлік акселерометра: момент часу та модуль прискорення, м/с². */
+/** One accelerometer sample: timestamp and acceleration magnitude in m/s². */
 data class MotionSample(val timestampMs: Long, val magnitude: Float)
 
-/** Один відлік пульсу. */
+/** One heart-rate sample. */
 data class PulseSample(val timestampMs: Long, val bpm: Int)
 
-/** Підсумок одного 5-хвилинного відрізка сну. */
+/** Result of one 5-minute sleep epoch. */
 data class Epoch(
     val startMs: Long,
     val endMs: Long,
@@ -23,16 +23,17 @@ data class Epoch(
 )
 
 /**
- * Евристичний детектор сну за даними акселерометра та пульсометра.
+ * Heuristic sleep detector driven by accelerometer and heart-rate data.
  *
- * Логіка навмисно тримається осторонь Android API: клас чистий Kotlin і покривається unit-тестами.
- * Правила на відрізок (epoch):
- *  - висока рухливість -> AWAKE;
- *  - дуже низька рухливість і пульс помітно нижче базового -> DEEP;
- *  - низька рухливість і підвищена варіабельність пульсу -> REM;
- *  - решта -> LIGHT.
+ * The logic is deliberately kept away from the Android API: this is plain Kotlin covered by unit
+ * tests. Per-epoch rules:
+ *  - high movement -> AWAKE;
+ *  - very low movement and heart rate clearly below baseline -> DEEP;
+ *  - low movement and elevated heart-rate variability -> REM;
+ *  - everything else -> LIGHT.
  *
- * Це не медичний прилад: стадії оцінюються приблизно, точність залежить від посадки годинника.
+ * This is not a medical device: stages are estimates and accuracy depends on how the watch sits on
+ * the wrist.
  */
 class SleepDetector(
     private val epochMs: Long = DEFAULT_EPOCH_MS,
@@ -143,10 +144,10 @@ class SleepDetector(
     }
 
     /**
-     * Базовий пульс сесії — медіана всіх відліків.
+     * Session baseline heart rate — the median of all samples.
      *
-     * Глибокий сон визначається як помітне (на [DEEP_HR_DROP_BPM]) зниження відносно цієї медіани,
-     * тому база мусить відображати типовий нічний пульс, а не його мінімум.
+     * Deep sleep is defined as a marked drop (by [DEEP_HR_DROP_BPM]) against this median, so the
+     * baseline has to reflect typical nightly heart rate, not its minimum.
      */
     private fun baselineBpm(): Double? {
         if (pulses.size < 5) return null
@@ -170,7 +171,8 @@ class SleepDetector(
         const val DEFAULT_EPOCH_MS = 5 * 60_000L
         const val AWAKE_MOTION_STD = 0.30f
         const val DEEP_MOTION_STD = 0.10f
-        /** Наскільки пульс має впасти відносно медіани сесії, щоб вважати сон глибоким. */
+
+        /** How far heart rate has to fall below the session median for deep sleep. */
         const val DEEP_HR_DROP_BPM = 5.0
         const val REM_PULSE_STD = 4.0f
     }
