@@ -42,6 +42,48 @@ class SleepDetectorTest {
     }
 
     @Test
+    fun `a silent watch with no samples is confirmed as sleep`() {
+        // The trigger-based collector can produce zero accelerometer samples all night: the watch is
+        // still, so significant motion never fires. Polls alone must still drive the verdict.
+        val detector = SleepDetector()
+        detector.begin(start)
+        detector.poll(start + 5 * minute)
+        assertFalse("Too early", detector.asleep)
+
+        detector.poll(start + 11 * minute)
+
+        assertTrue("A still watch must be recognised as sleep", detector.asleep)
+        val onset = detector.asleepSinceMs
+        assertTrue("Onset must be at the session start, was $onset", onset != null && onset <= start + minute)
+    }
+
+    @Test
+    fun `polls advance one epoch per minute`() {
+        val detector = SleepDetector()
+        detector.begin(start)
+        detector.poll(start + 7 * minute)
+
+        assertEquals("One epoch per elapsed minute", 7, detector.epochCount())
+    }
+
+    @Test
+    fun `a significant-motion event ends sleep without any samples`() {
+        val detector = SleepDetector()
+        detector.begin(start)
+        detector.poll(start + 30 * minute)
+        assertTrue(detector.asleep)
+
+        // One stirring is not waking; three restless minutes in a row are.
+        detector.markRestless(start + 31 * minute)
+        detector.markRestless(start + 32 * minute)
+        detector.markRestless(start + 33 * minute)
+        detector.poll(start + 35 * minute)
+
+        assertFalse("Sustained motion must end the confirmed sleep", detector.asleep)
+        assertEquals(start + 31 * minute, detector.asleepUntilMs)
+    }
+
+    @Test
     fun `sleep is not confirmed before the confirmation window`() {
         val detector = SleepDetector()
         detector.feed(start, 5 * minute, noiseAmplitude = 0.02f)

@@ -81,7 +81,14 @@ class SleepTrackingService : LifecycleService() {
         val now = System.currentTimeMillis()
         if (now - lastHeartbeatMs < MIN_HEARTBEAT_GAP_MS) return
         lastHeartbeatMs = now
-        detector?.poll(now)
+        val activeDetector = detector
+        activeDetector?.poll(now)
+        Log.i(
+            TAG,
+            "Heartbeat: detector=${activeDetector != null} asleep=${activeDetector?.asleep} " +
+                "epochs=${activeDetector?.epochCount()}",
+        )
+        applyDetectedState()
         syncDndWithDetection()
         if (ChargingState.isCharging(this)) {
             TrackingState.charging.value = true
@@ -217,31 +224,20 @@ class SleepTrackingService : LifecycleService() {
         motionCount = 0
         pulseCount = 0
         sessionStartedAt = System.currentTimeMillis()
+        newDetector.begin(sessionStartedAt)
 
         val newCollector = SensorCollector(
             context = this,
             onVendorSleepState = { state -> trace("vendor sleep state=$state") },
             onSignificantMotion = { ts ->
                 newDetector.markRestless(ts)
-                if (newDetector.asleep != lastAsleep) {
-                    lastAsleep = newDetector.asleep
-                    TrackingState.asleep.value = lastAsleep
-                    Log.i(TAG, "Sleep state changed: asleep=$lastAsleep (asleep so far ${newDetector.asleepTotalMs / 1000}s)")
-                    trace("detected asleep=$lastAsleep")
-                    syncDndWithDetection()
-                }
+                applyDetectedState()
             },
             onMotion = { ts, magnitude ->
                 newDetector.addMotion(ts, magnitude)
                 motionCount++
                 if (motionCount % 300 == 0) TrackingState.motionSamples.value = motionCount
-                if (newDetector.asleep != lastAsleep) {
-                    lastAsleep = newDetector.asleep
-                    TrackingState.asleep.value = lastAsleep
-                    Log.i(TAG, "Sleep state changed: asleep=$lastAsleep (asleep so far ${newDetector.asleepTotalMs / 1000}s)")
-                    trace("detected asleep=$lastAsleep")
-                    syncDndWithDetection()
-                }
+                applyDetectedState()
             },
             onPulse = { ts, bpm ->
                 newDetector.addPulse(ts, bpm)
@@ -281,6 +277,19 @@ class SleepTrackingService : LifecycleService() {
      * Turns Do not disturb on only while the detector is confident the wearer is asleep, and
      * restores the previous filter as soon as waking is confirmed or tracking stops.
      */
+    /** Publishes the detector's current verdict: state, trace line, DND. */
+    private fun applyDetectedState() {
+        val activeDetector = detector ?: return
+        if (activeDetector.asleep == lastAsleep) return
+        lastAsleep = activeDetector.asleep
+        TrackingState.asleep.value = lastAsleep
+        Log.i(
+            TAG,
+            "Sleep state changed: asleep=$lastAsleep (asleep so far ${activeDetector.asleepTotalMs / 1000}s)",
+        )
+        trace("detected asleep=$lastAsleep")
+    }
+
     private fun syncDndWithDetection() {
         val dnd = DndController(this)
         val schedule = SleepScheduleStore(this).load()

@@ -46,6 +46,7 @@ class SleepDetector(
     private val pulses = ArrayList<PulseSample>(1024)
     private val epochs = ArrayList<Epoch>()
 
+    private var appliedEpochs = 0
     private var originMs = -1L
     private var epochIndex = -1L
     private var sampleSum = 0.0
@@ -77,6 +78,19 @@ class SleepDetector(
     var asleepTotalMs: Long = 0
         private set
 
+    /**
+     * Anchors the timeline at the session start, so [poll] can advance the clock before the first
+     * motion sample arrives. Without this anchor a still watch produces no samples at all and the
+     * detector could never confirm sleep — which is exactly the case the trigger-based collector
+     * creates by design.
+     */
+    fun begin(timestampMs: Long) {
+        if (originMs < 0) {
+            originMs = timestampMs
+            epochIndex = 0
+        }
+    }
+
     fun addMotion(timestampMs: Long, magnitude: Float) {
         if (!magnitude.isFinite()) return
         motionSamples += MotionSample(timestampMs, magnitude)
@@ -105,6 +119,7 @@ class SleepDetector(
         advanceTo((timestampMs - originMs) / epochMs)
         forcedRestless += epochStart(epochIndex)
         closeCurrentEpoch(force = true)
+        epochIndex += 1
     }
 
     fun addPulse(timestampMs: Long, bpm: Int) {
@@ -122,6 +137,9 @@ class SleepDetector(
 
     fun motionCount(): Int = motionSamples.size
 
+    /** Slices the detector has judged, sampled or not — the useful number for diagnostics. */
+    fun epochCount(): Int = appliedEpochs
+
     fun pulseCount(): Int = pulses.size
 
     fun clear() {
@@ -133,6 +151,7 @@ class SleepDetector(
         sampleSum = 0.0
         sampleSqSum = 0.0
         sampleCount = 0
+        appliedEpochs = 0
         quietRunMs = 0
         quietRunStartMs = null
         restlessRunMs = 0
@@ -162,20 +181,30 @@ class SleepDetector(
         )
     }
 
-    /** Closes the running slice and every empty slice before [targetIndex] (bounded). */
+    /**
+     * Closes the running slice and every empty slice before [targetIndex] (bounded).
+     *
+     * Empty slices are recorded as quiet: a watch that reports nothing is not evidence of being
+     * awake, and the trigger-based collector produces exactly that. Skipping them (as an earlier
+     * version did) meant a still watch never advanced the clock at all.
+     */
     private fun advanceTo(targetIndex: Long) {
         if (targetIndex <= epochIndex) return
-        closeCurrentEpoch()
-        val lastIndex = minOf(targetIndex, epochIndex + MAX_EMPTY_EPOCHS)
+        if (!closeCurrentEpoch()) {
+            // A slice nobody sampled is quiet, not missing: record it before moving on, otherwise a
+            // still watch (the trigger-based collector emits nothing) would never accumulate time.
+            applyEpoch(Epoch(epochStart(epochIndex), epochStart(epochIndex + 1), 0f, 0))
+        }
         epochIndex += 1
+        val lastIndex = minOf(targetIndex, epochIndex + MAX_EMPTY_EPOCHS)
         while (epochIndex < lastIndex) {
             applyEpoch(Epoch(epochStart(epochIndex), epochStart(epochIndex + 1), 0f, 0))
             epochIndex++
         }
     }
 
-    private fun closeCurrentEpoch(force: Boolean = false) {
-        if (sampleCount == 0 && !force) return
+    private fun closeCurrentEpoch(force: Boolean = false): Boolean {
+        if (sampleCount == 0 && !force) return false
         val mean: Double = if (sampleCount == 0) GRAVITY.toDouble() else sampleSum / sampleCount
         val variance = if (sampleCount == 0) 0.0 else (sampleSqSum / sampleCount) - mean * mean
         val std = sqrt(abs(variance)).toFloat()
@@ -192,9 +221,11 @@ class SleepDetector(
         sampleSqSum = 0.0
         sampleCount = 0
         maxDeviation = 0f
+        return true
     }
 
     private fun applyEpoch(epoch: Epoch) {
+        appliedEpochs++
         val restless = forcedRestless.remove(epoch.startMs) ||
             (epoch.sampleCount > 0 &&
                 (epoch.movementStd >= AWAKE_MOTION_STD || epoch.maxDeviation >= AWAKE_DEVIATION))
