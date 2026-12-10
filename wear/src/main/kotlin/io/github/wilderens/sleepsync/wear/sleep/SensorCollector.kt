@@ -13,9 +13,14 @@ import kotlin.math.sqrt
 /**
  * Collects raw watch sensor data: accelerometer (movement) and PPG heart rate.
  *
- * The accelerometer is listened to continuously at a low rate, while the optical heart-rate sensor
- * runs in windows of [HEART_WINDOW_MS] every [HEART_PERIOD_MS]. Continuous PPG on the TicWatch Pro 5
- * drains the battery overnight, and one window per 5-minute epoch is enough for stage estimation.
+ * Battery is the hard constraint here. Two rules follow from it:
+ *  - the accelerometer is registered with sensor-hub **batching** ([ACCEL_BATCH_LATENCY_US]) at 1 Hz,
+ *    so the hardware FIFO collects samples and the CPU wakes once per batch instead of streaming
+ *    samples into a held wake lock. The wake-up accelerometer variant is used on purpose: its batch
+ *    full interrupt is what wakes the CPU, which does not happen for a non-wake-up sensor while the
+ *    device sleeps;
+ *  - PPG runs in windows of [HEART_WINDOW_MS] every [HEART_PERIOD_MS] (15 min) — continuous optical
+ *    heart rate would cost more than everything else together.
  *
  * If there is no heart-rate sensor (or no BODY_SENSORS permission), movement is still collected and
  * the detector works on the accelerometer alone.
@@ -47,13 +52,25 @@ class SensorCollector(
     }
 
     fun start(): Boolean {
-        accelSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        // Prefer the wake-up variant so batched data is actually delivered while the CPU sleeps.
+        accelSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER, true)
+            ?: sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
         heartSensor = sensorManager.getDefaultSensor(Sensor.TYPE_HEART_RATE)
 
         val accel = accelSensor ?: return false.also { Log.w(TAG, "No accelerometer") }
         running = true
-        sensorManager.registerListener(this, accel, SensorManager.SENSOR_DELAY_NORMAL)
-        Log.i(TAG, "Accelerometer registered")
+        val periodUs = ACCEL_PERIOD_US.coerceAtLeast(accel.minDelay.toLong()).toInt()
+        val latencyUs = if (accel.fifoMaxEventCount > 0) {
+            minOf(ACCEL_BATCH_LATENCY_US, accel.maxDelay.toLong()).toInt()
+        } else {
+            0
+        }
+        sensorManager.registerListener(this, accel, periodUs, latencyUs)
+        Log.i(
+            TAG,
+            "Accelerometer registered: ${periodUs / 1000} ms period, batch ${latencyUs / 1000} ms, " +
+                "fifo=${accel.fifoMaxEventCount} events, wakeUp=${accel.isWakeUpSensor}",
+        )
 
         if (heartSensor != null) {
             handler.post(heartCycle)
@@ -101,9 +118,16 @@ class SensorCollector(
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 
-    private companion object {
-        const val TAG = "SensorCollector"
+    companion object {
+        private const val TAG = "SensorCollector"
+
+        /** 1 Hz: sixty samples per minute slice is plenty for a movement standard deviation. */
+        private const val ACCEL_PERIOD_US = 1_000_000L
+
+        /** Ask the sensor hub to deliver batches once every five minutes. */
+        private const val ACCEL_BATCH_LATENCY_US = 5 * 60_000_000L
         const val HEART_WINDOW_MS = 60_000L
-        const val HEART_PERIOD_MS = 5 * 60_000L
+        /** One PPG window every 15 minutes: enough for an average, cheap enough for a night. */
+        const val HEART_PERIOD_MS = 15 * 60_000L
     }
 }

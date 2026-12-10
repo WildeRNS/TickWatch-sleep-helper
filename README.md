@@ -80,6 +80,18 @@ Sessions shorter than 10 minutes are not stored (protection against accidental t
   silently cannot switch DND. When access is missing the watch UI explains this instead of showing a
   button that cannot work; the app re-checks the permission on every resume.
 
+- **Power budget.** Sleep tracking must survive a night on a 628 mAh watch, so:
+  - the accelerometer is the wake-up variant registered at **1 Hz with 5-minute sensor-hub batching**
+    (`fifo=715` events on this hardware), so the CPU wakes once per batch instead of streaming samples;
+  - **no wake lock is held while tracking** — the batched sensor interrupt is the wake source. A
+    `PARTIAL_WAKE_LOCK` is taken only for the few seconds needed to build and deliver a finished
+    session (3-minute cap);
+  - PPG runs one 60 s window every **15 minutes**, the charging check every **5 minutes** instead of
+    every minute, and the battery level is logged every 30 minutes so a night's real cost is visible
+    in logcat (`Battery NN% after M min of tracking`).
+  - Previous behaviour — a session-long `PARTIAL_WAKE_LOCK` plus unbatched 5 Hz accelerometer — drained
+    a full charge overnight; that is what the batching above replaces.
+
 - **Silent mode on its own schedule.** A separate switch with its own window (default 21:00 → 09:00,
   independent of the tracking window — sleep tracking may end at 08:00 while the watch stays quiet
   until 09:00). Inside the window the ringer goes to `RINGER_MODE_VIBRATE`; when the window ends the
@@ -154,6 +166,8 @@ device at the same time.
   sleep API, and Mobvoi keeps its own sleep data behind signature-protected providers
   (`com.mobvoi.ticwear.steps`, `com.mobvoi.heartrate.db.provider`, `com.mobvoi.fitness.db.provider`
   — none for sleep). Google Fit on Wear has no provider either and its API needs OAuth + cloud.
+- Batched data arrives in batches, so sleep onset and waking are reported with up to ~5 minutes of lag;
+  the heart-rate average is built from one 60-second window per 15 minutes.
 - Sleep is confirmed after ~10 minutes of quiet, so a session needs that long before it reports sleep;
   a restless night can legitimately report no sleep at all. Sitting still for 10 minutes inside the
   window also counts as sleep — wrist movement cannot tell a sofa from a bed.

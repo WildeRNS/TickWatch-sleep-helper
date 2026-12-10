@@ -10,6 +10,7 @@ import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.os.Handler
 import android.os.Looper
+import android.os.BatteryManager
 import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -50,6 +51,7 @@ class SleepTrackingService : LifecycleService() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var sessionStartedAt = 0L
     private var lastAsleep = false
+    private var lastBatteryLogMs = 0L
     private var motionCount = 0
     private var pulseCount = 0
     private var powerReceiverRegistered = false
@@ -65,8 +67,9 @@ class SleepTrackingService : LifecycleService() {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     /**
-     * Safety net for a missed power event: once a minute, check whether the watch was put on the
-     * charger and finish the session if it was.
+     * Safety net for a missed power event: every five minutes, check whether the watch was put on the
+     * charger and finish the session if it was. Five minutes, not one: each tick is a CPU wake-up, and
+     * a whole night of minute-by-minute checks costs more battery than it is worth.
      */
     private val chargeGuard = object : Runnable {
         override fun run() {
@@ -78,9 +81,20 @@ class SleepTrackingService : LifecycleService() {
                 Log.i(TAG, "Watch is charging — finishing the session (periodic check)")
                 stopTracking(reason = getString(R.string.status_charging_stopped))
             } else {
+                logBatteryOnceInAWhile()
                 mainHandler.postDelayed(this, CHARGE_CHECK_MS)
             }
         }
+    }
+
+    /** Periodic battery line: the only way to see what a night actually costs. */
+    private fun logBatteryOnceInAWhile() {
+        val now = System.currentTimeMillis()
+        if (now - lastBatteryLogMs < BATTERY_LOG_MS) return
+        lastBatteryLogMs = now
+        val battery = getSystemService(BatteryManager::class.java)
+        val level = battery?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
+        Log.i(TAG, "Battery ${level}% after ${(now - sessionStartedAt) / 60_000} min of tracking")
     }
 
     private val powerReceiver = object : BroadcastReceiver() {
@@ -168,13 +182,13 @@ class SleepTrackingService : LifecycleService() {
                 newDetector.addPulse(ts, bpm)
                 pulseCount++
                 TrackingState.pulseSamples.value = pulseCount
-                Log.d(TAG, "Pulse: $bpm")
             },
         )
         collector = newCollector
         val started = newCollector.start()
 
-        acquireWakeLock()
+        // No wake lock here on purpose: the batched wake-up accelerometer wakes the CPU per batch.
+        // Holding a PARTIAL_WAKE_LOCK for the whole night kept the device awake and drained it flat.
         registerPowerReceiver()
         TrackingState.asleep.value = false
         // DND is not applied here on purpose: it belongs to detected sleep, not to the schedule.
@@ -255,6 +269,9 @@ class SleepTrackingService : LifecycleService() {
             SleepScheduler(this).applyCurrentState()
             return
         }
+        // Brief wake lock: the session has to be built and handed to the Data Layer without the CPU
+        // falling asleep in the middle. It is released in onDestroy.
+        acquireWakeLock(SEND_WAKE_LOCK_MS)
         val session = detector.buildSession(UUID.randomUUID().toString(), startMs, endMs)
         Log.i(
             TAG,
@@ -356,11 +373,12 @@ class SleepTrackingService : LifecycleService() {
         manager.createNotificationChannel(channel)
     }
 
-    private fun acquireWakeLock() {
+    private fun acquireWakeLock(timeoutMs: Long) {
+        if (wakeLock?.isHeld == true) return
         val power = getSystemService(PowerManager::class.java)
-        wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SleepSync:tracking").apply {
+        wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SleepSync:finalize").apply {
             setReferenceCounted(false)
-            acquire(MAX_SESSION_MS)
+            acquire(timeoutMs)
         }
     }
 
@@ -409,7 +427,11 @@ class SleepTrackingService : LifecycleService() {
         private const val TAG = "SleepTrackingService"
         private const val MIN_SESSION_MS = 10 * 60_000L
         private const val MAX_SESSION_MS = 12 * 60 * 60_000L
-        private const val CHARGE_CHECK_MS = 60_000L
+        private const val CHARGE_CHECK_MS = 5 * 60_000L
+        private const val BATTERY_LOG_MS = 30 * 60_000L
+
+        /** Upper bound for delivering a finished session; not held during tracking. */
+        private const val SEND_WAKE_LOCK_MS = 3 * 60_000L
 
         /** Manual start from the UI. */
         fun start(context: Context) {
