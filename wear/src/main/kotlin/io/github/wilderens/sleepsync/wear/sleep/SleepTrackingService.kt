@@ -1,5 +1,6 @@
 package io.github.wilderens.sleepsync.wear.sleep
 
+import android.app.AlarmManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -8,8 +9,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
-import android.os.Handler
-import android.os.Looper
 import android.os.BatteryManager
 import android.os.PowerManager
 import android.util.Log
@@ -23,6 +22,7 @@ import io.github.wilderens.sleepsync.wear.R
 import io.github.wilderens.sleepsync.wear.TrackingState
 import io.github.wilderens.sleepsync.wear.dnd.DndController
 import io.github.wilderens.sleepsync.wear.schedule.ChargingState
+import io.github.wilderens.sleepsync.wear.schedule.ScheduleReceiver
 import io.github.wilderens.sleepsync.wear.schedule.SleepScheduleStore
 import io.github.wilderens.sleepsync.wear.schedule.SleepScheduler
 import io.github.wilderens.sleepsync.wear.schedule.StopState
@@ -33,6 +33,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 
 /**
@@ -52,6 +56,8 @@ class SleepTrackingService : LifecycleService() {
     private var sessionStartedAt = 0L
     private var lastAsleep = false
     private var lastBatteryLogMs = 0L
+    private var lastHeartbeatMs = 0L
+    private var lastHeartWindowMs = 0L
     private var motionCount = 0
     private var pulseCount = 0
     private var powerReceiverRegistered = false
@@ -64,27 +70,57 @@ class SleepTrackingService : LifecycleService() {
      */
     private val workScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private val mainHandler = Handler(Looper.getMainLooper())
 
     /**
-     * Safety net for a missed power event: every five minutes, check whether the watch was put on the
-     * charger and finish the session if it was. Five minutes, not one: each tick is a CPU wake-up, and
-     * a whole night of minute-by-minute checks costs more battery than it is worth.
+     * Periodic housekeeping driven by an inexact alarm so it survives Doze: advance the detector's
+     * clock, keep DND in step, notice the charger, log the battery and open a PPG window now and then.
+     * Five minutes is a compromise — every firing is a CPU wake-up.
      */
-    private val chargeGuard = object : Runnable {
-        override fun run() {
-            if (!TrackingState.running.value) return
-            detector?.poll(System.currentTimeMillis())
-            syncDndWithDetection()
-            if (ChargingState.isCharging(this@SleepTrackingService)) {
-                TrackingState.charging.value = true
-                Log.i(TAG, "Watch is charging — finishing the session (periodic check)")
-                stopTracking(reason = getString(R.string.status_charging_stopped))
-            } else {
-                logBatteryOnceInAWhile()
-                mainHandler.postDelayed(this, CHARGE_CHECK_MS)
-            }
+    private fun heartbeat() {
+        if (!TrackingState.running.value) return
+        val now = System.currentTimeMillis()
+        if (now - lastHeartbeatMs < MIN_HEARTBEAT_GAP_MS) return
+        lastHeartbeatMs = now
+        detector?.poll(now)
+        syncDndWithDetection()
+        if (ChargingState.isCharging(this)) {
+            TrackingState.charging.value = true
+            Log.i(TAG, "Watch is charging — finishing the session (periodic check)")
+            stopTracking(reason = getString(R.string.status_charging_stopped))
+            return
         }
+        logBatteryOnceInAWhile()
+        if (now - lastHeartWindowMs >= HEART_WINDOW_PERIOD_MS) {
+            lastHeartWindowMs = now
+            collector?.openHeartWindow()
+        }
+        scheduleHeartbeat()
+    }
+
+    private fun scheduleHeartbeat() {
+        val manager = getSystemService(AlarmManager::class.java)
+        val pending = heartbeatIntent()
+        runCatching {
+            manager?.setAndAllowWhileIdle(
+                AlarmManager.RTC_WAKEUP,
+                System.currentTimeMillis() + HEARTBEAT_MS,
+                pending,
+            )
+        }.onFailure { Log.w(TAG, "Failed to schedule the heartbeat", it) }
+    }
+
+    private fun cancelHeartbeat() {
+        getSystemService(AlarmManager::class.java)?.cancel(heartbeatIntent())
+    }
+
+    private fun heartbeatIntent(): PendingIntent {
+        val intent = Intent(this, ScheduleReceiver::class.java).setAction(ACTION_HEARTBEAT)
+        return PendingIntent.getBroadcast(
+            this,
+            RC_HEARTBEAT,
+            intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
     }
 
     /** Periodic battery line: the only way to see what a night actually costs. */
@@ -94,7 +130,23 @@ class SleepTrackingService : LifecycleService() {
         lastBatteryLogMs = now
         val battery = getSystemService(BatteryManager::class.java)
         val level = battery?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
-        Log.i(TAG, "Battery ${level}% after ${(now - sessionStartedAt) / 60_000} min of tracking")
+        val elapsedMin = (now - sessionStartedAt) / 60_000
+        Log.i(TAG, "Battery ${level}% after $elapsedMin min of tracking")
+        trace("battery=$level% elapsed=${elapsedMin}min")
+    }
+
+    /**
+     * Appends one line to a small file in the app's private storage.
+     *
+     * Logcat is a ring buffer in RAM: overnight, on a watch nobody can reach over Wi-Fi, it may be
+     * recycled before anyone reads it. A file survives, and it is the only way to see afterwards how
+     * the battery actually behaved.
+     */
+    private fun trace(message: String) {
+        val stamp = SimpleDateFormat("MM-dd HH:mm:ss", Locale.US).format(Date())
+        runCatching {
+            File(filesDir, TRACE_FILE).appendText("$stamp $message\n")
+        }.onFailure { Log.w(TAG, "Unable to append to $TRACE_FILE", it) }
     }
 
     private val powerReceiver = object : BroadcastReceiver() {
@@ -127,6 +179,7 @@ class SleepTrackingService : LifecycleService() {
                 return START_NOT_STICKY
             }
             ACTION_START -> startTracking(auto = intent.getBooleanExtra(EXTRA_AUTO, false))
+            ACTION_HEARTBEAT -> heartbeat()
             ACTION_FLUSH -> flushQueue()
             else -> {
                 // System restart without an intent: resume only if the sleep window is open now.
@@ -167,6 +220,16 @@ class SleepTrackingService : LifecycleService() {
 
         val newCollector = SensorCollector(
             context = this,
+            onSignificantMotion = { ts ->
+                newDetector.markRestless(ts)
+                if (newDetector.asleep != lastAsleep) {
+                    lastAsleep = newDetector.asleep
+                    TrackingState.asleep.value = lastAsleep
+                    Log.i(TAG, "Sleep state changed: asleep=$lastAsleep (asleep so far ${newDetector.asleepTotalMs / 1000}s)")
+                    trace("detected asleep=$lastAsleep")
+                    syncDndWithDetection()
+                }
+            },
             onMotion = { ts, magnitude ->
                 newDetector.addMotion(ts, magnitude)
                 motionCount++
@@ -175,6 +238,7 @@ class SleepTrackingService : LifecycleService() {
                     lastAsleep = newDetector.asleep
                     TrackingState.asleep.value = lastAsleep
                     Log.i(TAG, "Sleep state changed: asleep=$lastAsleep (asleep so far ${newDetector.asleepTotalMs / 1000}s)")
+                    trace("detected asleep=$lastAsleep")
                     syncDndWithDetection()
                 }
             },
@@ -196,8 +260,9 @@ class SleepTrackingService : LifecycleService() {
 
         TrackingState.running.value = true
         TrackingState.startedAtMs.value = sessionStartedAt
-        mainHandler.removeCallbacks(chargeGuard)
-        mainHandler.postDelayed(chargeGuard, CHARGE_CHECK_MS)
+        lastHeartbeatMs = 0L
+        lastHeartWindowMs = 0L
+        heartbeat()
         TrackingState.status.value = when {
             !started -> getString(R.string.status_no_accelerometer)
             !newCollector.hasHeartRate -> getString(R.string.status_no_heart_rate)
@@ -205,6 +270,10 @@ class SleepTrackingService : LifecycleService() {
             else -> getString(R.string.status_recording)
         }
         Log.i(TAG, "Tracking started (auto=$auto), accelerometer=$started, heartRate=${newCollector.hasHeartRate}")
+        trace(
+            "start auto=$auto eventDriven=${newCollector.isEventDriven} " +
+                "accel=${newCollector.hasAccelerometer} hr=${newCollector.hasHeartRate}",
+        )
     }
 
     /**
@@ -232,9 +301,10 @@ class SleepTrackingService : LifecycleService() {
         // A stop without a reason comes from the UI: remember it so the schedule does not restart
         // tracking immediately inside the same window.
         if (reason == null) StopState(this).markManualStop()
+        trace("stop reason=${reason ?: "manual"}")
         val activeDetector = detector
         val wasRunning = TrackingState.running.value
-        mainHandler.removeCallbacks(chargeGuard)
+        cancelHeartbeat()
         collector?.stop()
         collector = null
         releaseWakeLock()
@@ -405,7 +475,7 @@ class SleepTrackingService : LifecycleService() {
                 Log.i(TAG, "onDestroy: partial session saved ${snapshot.sessionId}")
             }
         }
-        mainHandler.removeCallbacks(chargeGuard)
+        cancelHeartbeat()
         collector?.stop()
         unregisterPowerReceiver()
         DndController(this).restore()
@@ -418,6 +488,7 @@ class SleepTrackingService : LifecycleService() {
 
     companion object {
         const val ACTION_START = "io.github.wilderens.sleepsync.wear.START"
+        const val ACTION_HEARTBEAT = "io.github.wilderens.sleepsync.wear.HEARTBEAT"
         const val ACTION_STOP = "io.github.wilderens.sleepsync.wear.STOP"
         const val ACTION_FLUSH = "io.github.wilderens.sleepsync.wear.FLUSH"
         const val EXTRA_AUTO = "auto"
@@ -427,8 +498,12 @@ class SleepTrackingService : LifecycleService() {
         private const val TAG = "SleepTrackingService"
         private const val MIN_SESSION_MS = 10 * 60_000L
         private const val MAX_SESSION_MS = 12 * 60 * 60_000L
-        private const val CHARGE_CHECK_MS = 5 * 60_000L
+        private const val HEARTBEAT_MS = 5 * 60_000L
+        private const val MIN_HEARTBEAT_GAP_MS = 60_000L
+        private const val HEART_WINDOW_PERIOD_MS = 30 * 60_000L
         private const val BATTERY_LOG_MS = 30 * 60_000L
+        private const val RC_HEARTBEAT = 1005
+        private const val TRACE_FILE = "sleep_trace.txt"
 
         /** Upper bound for delivering a finished session; not held during tracking. */
         private const val SEND_WAKE_LOCK_MS = 3 * 60_000L

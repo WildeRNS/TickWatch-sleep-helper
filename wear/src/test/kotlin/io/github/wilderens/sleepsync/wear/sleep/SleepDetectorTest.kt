@@ -111,6 +111,50 @@ class SleepDetectorTest {
     }
 
     @Test
+    fun `a single motion trigger does not end sleep`() {
+        val detector = SleepDetector()
+        detector.feed(start, 30 * minute, noiseAmplitude = 0.02f)
+        detector.markRestless(start + 30 * minute)
+
+        assertTrue("One movement event must not count as waking", detector.asleep)
+    }
+
+    @Test
+    fun `motion triggers in three consecutive minutes end sleep`() {
+        val detector = SleepDetector()
+        detector.feed(start, 30 * minute, noiseAmplitude = 0.02f)
+        repeat(3) { minuteIndex -> detector.markRestless(start + (30 + minuteIndex) * minute) }
+
+        assertFalse("Sustained movement events must wake the detector", detector.asleep)
+        assertEquals(start + 30 * minute, detector.asleepUntilMs)
+    }
+
+    @Test
+    fun `motion triggers prevent sleep from being confirmed`() {
+        val detector = SleepDetector()
+        // Quiet minute, motion event, quiet minute, motion event, ... — never ten quiet minutes in a row.
+        repeat(20) { index ->
+            detector.feed(start + index * 2 * minute, minute, noiseAmplitude = 0.02f)
+            detector.markRestless(start + (index * 2 + 1) * minute)
+        }
+
+        assertFalse("Interrupted quiet must not add up to sleep", detector.asleep)
+    }
+
+    @Test
+    fun `a single strong sample marks the slice restless`() {
+        val detector = SleepDetector()
+        detector.feed(start, 30 * minute, noiseAmplitude = 0.02f)
+        // One jolt inside an otherwise quiet minute: std stays tiny, the deviation must catch it.
+        repeat(3) { minuteIndex ->
+            detector.addMotion(start + (30 + minuteIndex) * minute, 9.81f + 6f)
+            detector.poll(start + (31 + minuteIndex) * minute)
+        }
+
+        assertFalse("A jolt per minute for three minutes must wake the detector", detector.asleep)
+    }
+
+    @Test
     fun `missing samples keep sleep going instead of waking it up`() {
         val detector = SleepDetector()
         detector.feed(start, 30 * minute, noiseAmplitude = 0.02f)

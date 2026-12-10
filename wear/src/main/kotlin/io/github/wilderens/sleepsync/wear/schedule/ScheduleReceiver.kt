@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.util.Log
+import androidx.core.content.ContextCompat
 import io.github.wilderens.sleepsync.shared.ScheduleWindow
 import io.github.wilderens.sleepsync.wear.R
 import io.github.wilderens.sleepsync.wear.TrackingState
@@ -22,6 +23,17 @@ class ScheduleReceiver : BroadcastReceiver() {
         when (action) {
             SleepScheduler.ACTION_ALARM_START -> handleStart(context)
             SleepScheduler.ACTION_ALARM_STOP -> SleepTrackingService.stopAuto(context)
+
+            SleepTrackingService.ACTION_HEARTBEAT -> {
+                // Housekeeping tick: only meaningful while a session is running.
+                if (TrackingState.running.value) {
+                    ContextCompat.startForegroundService(
+                        context,
+                        Intent(context, SleepTrackingService::class.java)
+                            .setAction(SleepTrackingService.ACTION_HEARTBEAT),
+                    )
+                }
+            }
 
             SleepScheduler.ACTION_ALARM_SILENT_START -> {
                 SilentModeController(context).apply()

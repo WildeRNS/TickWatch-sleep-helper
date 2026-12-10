@@ -5,101 +5,137 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.hardware.TriggerEvent
+import android.hardware.TriggerEventListener
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import kotlin.math.sqrt
 
 /**
- * Collects raw watch sensor data: accelerometer (movement) and PPG heart rate.
+ * Collects watch sensor data in the cheapest way this hardware allows.
  *
- * Battery is the hard constraint here. Two rules follow from it:
- *  - the accelerometer is registered with sensor-hub **batching** ([ACCEL_BATCH_LATENCY_US]) at 1 Hz,
- *    so the hardware FIFO collects samples and the CPU wakes once per batch instead of streaming
- *    samples into a held wake lock. The wake-up accelerometer variant is used on purpose: its batch
- *    full interrupt is what wakes the CPU, which does not happen for a non-wake-up sensor while the
- *    device sleeps;
- *  - PPG runs in windows of [HEART_WINDOW_MS] every [HEART_PERIOD_MS] (15 min) — continuous optical
- *    heart rate would cost more than everything else together.
+ * A continuously registered accelerometer is unaffordable here: this firmware reports
+ * `maxDelay = 1 s`, so sensor-hub batching never engages (`selected batching = 0 ms`) and every
+ * sample wakes the CPU — measured at 12 %/hour overnight, a flat watch by morning. Registering it as
+ * a wake-up sensor with a requested latency therefore changes nothing; the framework passes
+ * `max_latency = 0` to the HAL.
  *
- * If there is no heart-rate sensor (or no BODY_SENSORS permission), movement is still collected and
- * the detector works on the accelerometer alone.
+ * The scheme used instead is event-driven:
+ *  - `TYPE_SIGNIFICANT_MOTION` is armed as a one-shot hardware trigger: practically free while the
+ *    wearer is still, and it fires exactly when real movement happens;
+ *  - each trigger opens a short [BURST_MS] measurement window, registers the accelerometer only for
+ *    that window to get a movement magnitude, then unregisters and re-arms the trigger;
+ *  - PPG is opened on demand by the service ([openHeartWindow]) for [HEART_WINDOW_MS] at a time.
+ *
+ * If a device has no significant-motion sensor, the accelerometer is streamed at 1 Hz instead: the
+ * feature keeps working, at the cost of battery.
  */
 class SensorCollector(
     context: Context,
     private val onMotion: (timestampMs: Long, magnitude: Float) -> Unit,
     private val onPulse: (timestampMs: Long, bpm: Int) -> Unit,
-) : SensorEventListener {
+    private val onSignificantMotion: (timestampMs: Long) -> Unit,
+) : SensorEventListener, TriggerEventListener() {
 
     private val sensorManager = context.getSystemService(SensorManager::class.java)
     private val handler = Handler(Looper.getMainLooper())
 
+    private val significantSensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_SIGNIFICANT_MOTION)
     private var accelSensor: Sensor? = null
     private var heartSensor: Sensor? = null
+
     private var running = false
+    private var burstActive = false
+    private var streaming = false
     private var heartRegistered = false
+    private var armed = false
 
     val hasAccelerometer: Boolean get() = accelSensor != null
     val hasHeartRate: Boolean get() = heartSensor != null
-
-    private val heartCycle = object : Runnable {
-        override fun run() {
-            if (!running) return
-            registerHeart()
-            handler.postDelayed({ unregisterHeart() }, HEART_WINDOW_MS)
-            handler.postDelayed(this, HEART_PERIOD_MS)
-        }
-    }
+    val isEventDriven: Boolean get() = significantSensor != null
 
     fun start(): Boolean {
-        // Prefer the wake-up variant so batched data is actually delivered while the CPU sleeps.
+        if (running) return true
         accelSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER, true)
             ?: sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
         heartSensor = sensorManager.getDefaultSensor(Sensor.TYPE_HEART_RATE)
-
         val accel = accelSensor ?: return false.also { Log.w(TAG, "No accelerometer") }
-        running = true
-        val periodUs = ACCEL_PERIOD_US.coerceAtLeast(accel.minDelay.toLong()).toInt()
-        val latencyUs = if (accel.fifoMaxEventCount > 0) {
-            minOf(ACCEL_BATCH_LATENCY_US, accel.maxDelay.toLong()).toInt()
-        } else {
-            0
-        }
-        sensorManager.registerListener(this, accel, periodUs, latencyUs)
-        Log.i(
-            TAG,
-            "Accelerometer registered: ${periodUs / 1000} ms period, batch ${latencyUs / 1000} ms, " +
-                "fifo=${accel.fifoMaxEventCount} events, wakeUp=${accel.isWakeUpSensor}",
-        )
 
-        if (heartSensor != null) {
-            handler.post(heartCycle)
-            Log.i(TAG, "Heart rate: ${HEART_WINDOW_MS / 1000}s window every ${HEART_PERIOD_MS / 1000}s")
+        running = true
+        if (significantSensor != null) {
+            armed = sensorManager.requestTriggerSensor(this, significantSensor)
+            Log.i(
+                TAG,
+                "Significant-motion trigger armed=$armed; accelerometer only inside ${BURST_MS / 1000}s bursts",
+            )
         } else {
-            Log.w(TAG, "No heart-rate sensor")
+            streaming = sensorManager.registerListener(this, accel, STREAM_PERIOD_US)
+            Log.w(TAG, "No significant-motion sensor: streaming accelerometer at 1 Hz (streaming=$streaming)")
         }
+        Log.i(TAG, "Heart rate: ${HEART_WINDOW_MS / 1000}s window, opened on demand")
         return true
     }
 
     fun stop() {
         running = false
         handler.removeCallbacksAndMessages(null)
-        unregisterHeart()
-        sensorManager.unregisterListener(this)
+        closeHeartWindow()
+        endBurst()
+        if (streaming) {
+            sensorManager.unregisterListener(this)
+            streaming = false
+        }
+        if (armed) {
+            significantSensor?.let { sensorManager.cancelTriggerSensor(this, it) }
+            armed = false
+        }
     }
 
-    private fun registerHeart() {
+    /** Opens one PPG window; it closes itself after [HEART_WINDOW_MS]. */
+    fun openHeartWindow() {
         val sensor = heartSensor ?: return
-        if (heartRegistered) return
+        if (!running || heartRegistered) return
         heartRegistered = sensorManager.registerListener(this, sensor, SensorManager.SENSOR_DELAY_NORMAL)
         Log.d(TAG, "Heart-rate window opened: $heartRegistered")
+        handler.postDelayed({ closeHeartWindow() }, HEART_WINDOW_MS)
     }
 
-    private fun unregisterHeart() {
+    private fun closeHeartWindow() {
         if (!heartRegistered) return
         sensorManager.unregisterListener(this, heartSensor)
         heartRegistered = false
         Log.d(TAG, "Heart-rate window closed")
+    }
+
+    override fun onTrigger(event: TriggerEvent) {
+        if (!running) return
+        armed = false
+        Log.i(TAG, "Significant motion detected — measuring ${BURST_MS / 1000}s")
+        onSignificantMotion(System.currentTimeMillis())
+        startBurst()
+    }
+
+    private fun startBurst() {
+        val accel = accelSensor ?: return
+        if (burstActive) return
+        burstActive = sensorManager.registerListener(this, accel, BURST_PERIOD_US)
+        handler.postDelayed({
+            endBurst()
+            rearm()
+        }, BURST_MS)
+    }
+
+    private fun endBurst() {
+        if (!burstActive) return
+        sensorManager.unregisterListener(this, accelSensor)
+        burstActive = false
+    }
+
+    private fun rearm() {
+        if (!running) return
+        val sensor = significantSensor ?: return
+        armed = sensorManager.requestTriggerSensor(this, sensor)
     }
 
     override fun onSensorChanged(event: SensorEvent) {
@@ -121,13 +157,16 @@ class SensorCollector(
     companion object {
         private const val TAG = "SensorCollector"
 
-        /** 1 Hz: sixty samples per minute slice is plenty for a movement standard deviation. */
-        private const val ACCEL_PERIOD_US = 1_000_000L
+        /** 1 Hz inside a burst: a movement magnitude does not need 50 samples per second. */
+        private const val BURST_PERIOD_US = 1_000_000
 
-        /** Ask the sensor hub to deliver batches once every five minutes. */
-        private const val ACCEL_BATCH_LATENCY_US = 5 * 60_000_000L
+        /** Same rate for the no-trigger fallback stream. */
+        private const val STREAM_PERIOD_US = 1_000_000
+
+        /** How long one burst measures after a significant-motion trigger. */
+        private const val BURST_MS = 45_000L
+
+        /** PPG measurement window opened by the service heartbeat. */
         const val HEART_WINDOW_MS = 60_000L
-        /** One PPG window every 15 minutes: enough for an average, cheap enough for a night. */
-        const val HEART_PERIOD_MS = 15 * 60_000L
     }
 }

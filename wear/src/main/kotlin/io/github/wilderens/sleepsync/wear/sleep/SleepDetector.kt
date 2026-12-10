@@ -17,6 +17,7 @@ data class Epoch(
     val endMs: Long,
     val movementStd: Float,
     val sampleCount: Int,
+    val maxDeviation: Float = 0f,
 ) {
     val durationMs: Long get() = endMs - startMs
 }
@@ -51,6 +52,10 @@ class SleepDetector(
     private var sampleSqSum = 0.0
     private var sampleCount = 0
 
+    /** Epochs explicitly marked as restless by an external motion trigger. */
+    private val forcedRestless = HashSet<Long>()
+
+    private var maxDeviation = 0f
     private var quietRunMs = 0L
     private var quietRunStartMs: Long? = null
     private var restlessRunMs = 0L
@@ -83,6 +88,23 @@ class SleepDetector(
         sampleSum += magnitude
         sampleSqSum += magnitude.toDouble() * magnitude
         sampleCount++
+        val deviation = abs(magnitude - GRAVITY)
+        if (deviation > maxDeviation) maxDeviation = deviation
+    }
+
+    /**
+     * Records a movement event that did not come from a streamed sample — the significant-motion
+     * trigger used to keep the accelerometer off. Marks the slice containing [timestampMs] as
+     * restless and closes it, so the verdict updates without waiting for more samples.
+     */
+    fun markRestless(timestampMs: Long) {
+        if (originMs < 0) {
+            originMs = timestampMs
+            epochIndex = 0
+        }
+        advanceTo((timestampMs - originMs) / epochMs)
+        forcedRestless += epochStart(epochIndex)
+        closeCurrentEpoch(force = true)
     }
 
     fun addPulse(timestampMs: Long, bpm: Int) {
@@ -115,6 +137,8 @@ class SleepDetector(
         quietRunStartMs = null
         restlessRunMs = 0
         restlessRunStartMs = null
+        forcedRestless.clear()
+        maxDeviation = 0f
         asleep = false
         asleepSinceMs = null
         asleepUntilMs = null
@@ -150,21 +174,30 @@ class SleepDetector(
         }
     }
 
-    private fun closeCurrentEpoch() {
-        if (sampleCount == 0) return
-        val mean = sampleSum / sampleCount
-        val variance = (sampleSqSum / sampleCount) - mean * mean
+    private fun closeCurrentEpoch(force: Boolean = false) {
+        if (sampleCount == 0 && !force) return
+        val mean: Double = if (sampleCount == 0) GRAVITY.toDouble() else sampleSum / sampleCount
+        val variance = if (sampleCount == 0) 0.0 else (sampleSqSum / sampleCount) - mean * mean
         val std = sqrt(abs(variance)).toFloat()
-        val epoch = Epoch(epochStart(epochIndex), epochStart(epochIndex + 1), std, sampleCount)
+        val epoch = Epoch(
+            startMs = epochStart(epochIndex),
+            endMs = epochStart(epochIndex + 1),
+            movementStd = std,
+            sampleCount = sampleCount,
+            maxDeviation = maxDeviation,
+        )
         epochs += epoch
         applyEpoch(epoch)
         sampleSum = 0.0
         sampleSqSum = 0.0
         sampleCount = 0
+        maxDeviation = 0f
     }
 
     private fun applyEpoch(epoch: Epoch) {
-        val restless = epoch.sampleCount > 0 && epoch.movementStd >= AWAKE_MOTION_STD
+        val restless = forcedRestless.remove(epoch.startMs) ||
+            (epoch.sampleCount > 0 &&
+                (epoch.movementStd >= AWAKE_MOTION_STD || epoch.maxDeviation >= AWAKE_DEVIATION))
         if (restless) {
             quietRunMs = 0
             quietRunStartMs = null
@@ -204,6 +237,12 @@ class SleepDetector(
 
         /** Movement (standard deviation of acceleration) that marks a slice as restless. */
         const val AWAKE_MOTION_STD = 0.30f
+
+        /** A single sample this far from gravity is movement too — one jolt is not a "still" slice. */
+        const val AWAKE_DEVIATION = 0.50f
+
+        /** Standard gravity, used as the baseline when a slice has no samples. */
+        const val GRAVITY = 9.81f
 
         /** Continuous quiet time that confirms sleep has started. */
         const val QUIET_TO_SLEEP_MS = 10 * 60_000L
