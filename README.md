@@ -92,6 +92,10 @@ Sessions shorter than 10 minutes are not stored (protection against accidental t
     finished session (3-minute cap);
   - a service heartbeat every **5 minutes** (`setAndAllowWhileIdle`) advances the detector, keeps DND in
     step, notices the charger and logs the battery; PPG opens a 60 s window every **30 minutes**;
+  - Doze defers that heartbeat by up to ~9 minutes, so with the 10-minute quiet rule DND can engage
+    10–20 minutes after you lie down. That lag is the price of not streaming sensors; it is measured,
+    not guesswork (`origWhen 10:53:20` delivered at `10:55:35`, one firing skipped when a stop alarm
+    arrived first);
   - a small `sleep_trace.txt` in the app's private storage records the start (with the sensor mode),
     every asleep/awake transition, the vendor sleep state and the battery every 30 minutes — logcat is
     a RAM ring buffer that an unreachable watch may recycle before anyone reads it.
