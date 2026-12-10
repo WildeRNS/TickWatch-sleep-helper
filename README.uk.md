@@ -21,9 +21,12 @@
 
 1. На годиннику кнопка **«Почати сон»** запускає foreground-сервіс `SleepTrackingService`
    (тип `health`, частковий wake lock, постійне сповіщення).
-2. `SensorCollector` слухає акселерометр безперервно (`SENSOR_DELAY_NORMAL`, ~5 Гц) і пульсометр
-   **вікнами 60 с кожні 5 хв** — безперервний PPG за ніч садить батарею, а одного вікна на
-   5-хвилинний відрізок достатньо для оцінки пульсу.
+2. `SensorCollector` **не стрімить сенсори**. Він озброює одноразовий апаратний тригер
+   `TYPE_SIGNIFICANT_MOTION` (поки власник нерухомий — це майже безкоштовно) і після кожного
+   тригера відкриває 45-секундний «сплеск» акселерометра на 1 Гц, а потім знімає сенсор і
+   перевзводить тригер. Пульсометр відкривається сервісом на вимогу — вікно 60 с раз на 30 хв.
+   Вендорні сенсори сну (`mobvoi_sleep`) слухаються в non-wakeup варіанті, тож процесор вони не
+   будять.
 3. `SleepDetector` (чистий Kotlin, без Android API) відповідає на одне питання — *спить чи ні* — на
    кожному закритому 1-хвилинному відрізку:
 
@@ -201,31 +204,24 @@ adb install -r mobile/build/outputs/apk/debug/mobile-debug.apk
 
 | Що | Результат |
 |---|---|
-| `./gradlew assembleDebug testDebugUnitTest` | BUILD SUCCESSFUL, 4/4 unit-тести детектора зелені |
-| Установка на TicWatch Pro 5 (API 33) | успішно, дозволи видано через `pm grant` |
-| Збір сенсорів | `SensorCollector: Accelerometer registered`, PPG-вікна 60 с кожні 5 хв |
-| Сесія 11:11–11:22 | 3453 відліки руху, 169 пульсу, 2 сегменти |
-| Сесія 11:29–11:39 | 3312 відліків руху, 143 пульсу, 2 сегменти, середній пульс 61 уд/хв |
-| Відправка | `SleepSender: Session … sent to Yura: 38564` |
-| Приймання на телефоні (Android 15) | `SleepRepository: Stored session …, 2 total`, файл 13.7 КБ |
-| UI телефону | картки за 9 грудня 11:29 і 11:11 з тривалістю, пульсом і смугами стадій |
-| `aapt2 dump badging` | `application-label:'TicWatch sleep helper'`, іконка `mipmap-anydpi-v26/ic_launcher.xml` в обох APK |
-| Автостарт за будильником | `ScheduleReceiver: Received …ALARM_START` → `Tracking started (auto=true)`, `ActivityManager: Background started FGS: Allowed … reasonCode:ALARM_MANAGER_WHILE_IDLE` |
-| Автозупинка | будильник STOP о 13:22:20 (`exactAllowReason=permission`); сесія 13:11–13:22 (180 відліків пульсу) пішла на телефон: `SleepRepository: Stored session ededebb4…, 3 total` |
-| DND під час сну | `settings get global zen_mode` = 2 під час сесії, 0 після автозупинки |
-| Заборона на зарядці | `plugged=1, status=3` → «Вікно відкрите, але годинник на зарядці», сервіс не стартував; під час сесії `ACTION_POWER_CONNECTED` → сесію завершено, повторного старту немає |
-| Визначення сну (2026-12-09 22:32) | `Sleep state changed: asleep=true` після 10 хвилин тиші, далі `DND during sleep: true`, `settings get global zen_mode` = 2 |
-| DND не за розкладом | вікно відкрите з 21:00, детектор о 22:22 каже «не спить» → `zen_mode` лишався 0 |
-| Ручна зупинка у вікні | `DND restored to filter 1`, `zen_mode` = 0, `Auto start suppressed: stopped manually in this window`, сервіс не перезапустився |
-| Сесія без стадій | 22:22–22:35, `asleep=4 min of 13 min`, `segments=0`, `SleepSender: … sent to Yura: 38591`, телефон зберіг 4 сесії з `asleepStartUtcMs/asleepMs` |
-| Перемикання беззвучного (22:51) | режим дзвінка `NORMAL → VIBRATE`: `Vibrate mode active=true`, `mode (external) = VIBRATE`, вікно `22:50-22:52` |
-| Відновлення режиму (22:52) | будильник кінця вікна повернув режим: `Ringer mode restore requested`, `mode (external) = NORMAL` |
-| Уже тихо | `active=false`, коли годинник уже у вібрації — застосунок правильно не привласнив і не «відновлював» чужий режим |
-| Синхронізація розкладу | телефон → годинник: `ScheduleListener: Schedule received from the phone` → будильники переплановано; годинник → телефон: `ScheduleSync: Schedule sent to Yura`, UI показує «Синхронізовано з годинником» |
+| `./gradlew assembleDebug testDebugUnitTest` | BUILD SUCCESSFUL, 22 юніт-тести зелені (детектор, вікно розкладу, стан-машина беззвучного режиму) |
+| Встановлення на TicWatch Pro 5 (API 33) | `install -r` успішно, дозволи через `pm grant`, `DND access granted: true` |
+| Режим сенсорів | `Significant-motion trigger armed=true; accelerometer only inside 45 s bursts`; вендорні сенсори сну — **non-wakeup** (процесор не будять) |
+| Сон підтверджено без жодного відліку акселерометра | сесія 11:11:23 → `11:25:16 detected asleep=true` з heartbeat `poll()` (`epochs=10`): правило «10 хвилин тиші» не потребує потоку відліків |
+| DND за фактом сну, не за розкладом | `zen_mode` тримався `0`, поки власник не спав у відкритому вікні; став `2` на тому ж heartbeat, що дав `asleep=true`; повернувся в `0` після зупинки сесії |
+| Затримка heartbeat (Doze) | `origWhen 11:16:23` доставлено `11:17:06`, наступне спрацювання — на ~9 хв пізніше; звідси затримка DND 10–20 хв |
+| Вендорні сенсори сну | `mobvoi_sleep` (33171123) віддає стан `6` при неспанні, `0`/`99` — транзієнтні; кожна зміна пишеться в `sleep_trace.txt` |
+| Живлення, заміряно | контрольне вікно без застосунку: 71 → 70 % за 9.5 хв (≈6 %/год з adb + Wi-Fi); з трекінгом: 74 → 72 % за 14.4 хв (≈8 %/год) — у межах шуму власного споживання годинника |
+| Доставка (попередня збірка) | `SleepSender: … sent to Yura: 38564` → `SleepRepository: Stored session …, 2 total` на телефоні з Android 15 |
+| Автостарт/автостоп алармів (попередня збірка) | `ScheduleReceiver: Received …ALARM_START` → `Tracking started (auto=true)`; STOP завершив сесію й повернув DND у фільтр `1` |
+| Блокування на зарядці (попередня збірка) | `plugged=1, status=3` → сервіс не стартував; `ACTION_POWER_CONNECTED` завершив активну сесію |
+| Беззвучний режим (попередня збірка) | ringer `NORMAL → VIBRATE → NORMAL` за власним вікном; застосунок не привласнює режим, який не вмикав |
+| Синхронізація розкладу (попередня збірка) | телефон → годинник `Schedule received from the phone`; годинник → телефон `Schedule synced` |
 
-Перша повна ніч у процесі (сесію запущено о 22:39 після тестів визначення). Усе до перемикання
-режиму дзвінка перевірено на пристрої; саме перемикання потребує, щоб годинник був у режимі зі
-звуком, чого під час тестів не було (див. обмеження про беззвучний режим).
+Рядки «попередня збірка» перевірені до переробки сенсорів і лишаються чинними для того, що вони
+покривають (розклад, зарядка, доставка, ringer). Наступний крок — повна ніч на поточній збірці:
+`sleep_trace.txt` пише заряд кожні 30 хвилин, тож нічне число буде з самого годинника, а не з
+вікна, зіпсованого adb.
 
 ## Відомі дефекти, виправлені під час перевірки
 

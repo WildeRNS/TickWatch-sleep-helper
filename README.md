@@ -199,36 +199,28 @@ device at the same time.
 - A session is finished by **Stop** or by process death: the service's `onDestroy` saves a partial
   session if it is already longer than 10 minutes.
 
-## Verified on real devices (2026-12-09)
+## Verified on real devices (2026-12-10)
 
 | What | Result |
 |---|---|
-| `./gradlew assembleDebug testDebugUnitTest` | BUILD SUCCESSFUL, 4/4 detector unit tests green |
-| Install on TicWatch Pro 5 (API 33) | success, permissions granted via `pm grant` |
-| Sensor collection | `SensorCollector: Accelerometer registered`, PPG windows 60 s every 5 min |
-| Session 11:11–11:22 | 3453 motion samples, 169 heart-rate samples, 2 segments |
-| Session 11:29–11:39 | 3312 motion samples, 143 heart-rate samples, 2 segments, avg 61 bpm |
-| Delivery | `SleepSender: Session … sent to Yura: 38564` |
-| Receiving on the phone (Android 15) | `SleepRepository: Stored session …, 2 total`, 13.7 KB file |
-| Phone UI | cards for 9 December 11:29 and 11:11 with duration, heart rate and stage bars |
-| `aapt2 dump badging` | `application-label:'TicWatch sleep helper'`, icon `mipmap-anydpi-v26/ic_launcher.xml` in both APKs |
-| Alarm auto start | `ScheduleReceiver: Received …ALARM_START` → `Tracking started (auto=true)`, `ActivityManager: Background started FGS: Allowed … reasonCode:ALARM_MANAGER_WHILE_IDLE` |
-| Auto stop | STOP alarm at 13:22:20 (`exactAllowReason=permission`); session 13:11–13:22 (180 heart-rate samples) delivered: `SleepRepository: Stored session ededebb4…, 3 total` |
-| DND during sleep | `settings get global zen_mode` = 2 during the session, 0 after auto stop |
-| Charging block | `plugged=1, status=3` → "Window is open, but the watch is charging", service did not start; mid-session `ACTION_POWER_CONNECTED` → session finished, no restart |
-| Sleep detection (2026-12-09 22:32) | `Sleep state changed: asleep=true` after 10 min of quiet, then `DND during sleep: true`, `settings get global zen_mode` = 2 |
-| DND is not schedule-driven | window open from 21:00, detector reporting awake at 22:22 → `zen_mode` stayed 0 |
-| Manual stop inside the window | `DND restored to filter 1`, `zen_mode` = 0, `Auto start suppressed: stopped manually in this window`, service not restarted |
-| Session without stages | 22:22–22:35, `asleep=4 min of 13 min`, `segments=0`, `SleepSender: … sent to Yura: 38591`, phone stored 4 sessions with `asleepStartUtcMs/asleepMs` |
-| Silent mode switch (22:51) | ringer `NORMAL → VIBRATE`: `Vibrate mode active=true`, `mode (external) = VIBRATE`, window `22:50-22:52` |
-| Silent mode restore (22:52) | the window-end alarm restored it: `Ringer mode restore requested`, `mode (external) = NORMAL` |
-| Silent mode, already quiet | `active=false` with the watch in vibrate — the app correctly refused to claim/restore a mode it did not set |
-| Schedule sync | phone → watch: `ScheduleListener: Schedule received from the phone` → alarms recomputed; watch → phone: `ScheduleSync: Schedule sent to Yura`, UI shows "Synced with the watch" |
+| `./gradlew assembleDebug testDebugUnitTest` | BUILD SUCCESSFUL, 22 unit tests green (detector, schedule window, silent-mode state machine) |
+| Install on TicWatch Pro 5 (API 33) | `install -r` success, permissions granted via `pm grant`, `DND access granted: true` |
+| Sensor mode | `Significant-motion trigger armed=true; accelerometer only inside 45 s bursts`; vendor sleep sensors registered **non-wake-up** (they cannot wake the AP) |
+| Sleep confirmed with no accelerometer samples at all | session 11:11:23 → `11:25:16 detected asleep=true` from a heartbeat `poll()` (`epochs=10`): the 10-minute quiet rule needs no sample stream |
+| DND follows detection, not the schedule | `zen_mode` stayed `0` while awake inside an open window, became `2` on the heartbeat that reported `asleep=true`, and returned to `0` when the session stopped |
+| Heartbeat deferral (Doze) | `origWhen 11:16:23` delivered `11:17:06`, a later firing ~9 min late — hence the 10–20 min DND lag |
+| Vendor sleep sensors | `mobvoi_sleep` (33171123) reports state `6` awake, `0`/`99` transient; every change lands in `sleep_trace.txt` |
+| Power, measured | control window with the app force-stopped: 71 → 70 % in 9.5 min (≈6 %/h with adb + Wi-Fi up); with tracking running: 74 → 72 % in 14.4 min (≈8 %/h) — inside the noise of the watch's own idle drain in that state |
+| Delivery (earlier build) | `SleepSender: … sent to Yura: 38564` → `SleepRepository: Stored session …, 2 total` on the Android 15 phone |
+| Alarm auto start/stop (earlier build) | `ScheduleReceiver: Received …ALARM_START` → `Tracking started (auto=true)`; the STOP alarm ended the session and DND restored to filter `1` |
+| Charging block (earlier build) | `plugged=1, status=3` → the service refused to start; `ACTION_POWER_CONNECTED` finished a running session |
+| Silent mode switch/restore (earlier build) | ringer `NORMAL → VIBRATE → NORMAL` driven by its own window; the app refuses to claim a mode it did not set |
+| Schedule sync (earlier build) | phone → watch `Schedule received from the phone`; watch → phone `Schedule synced` |
 
-The first full night is in progress (session started 22:39 after the detection tests). Everything up
-to the ringer switch has been seen on the device; the ringer change itself is the one step that needs
-the watch to be in ringing mode, which it was not during testing (see the silent-mode limitation
-below).
+Rows marked *earlier build* were verified before the sensor redesign and still hold for the parts
+they cover (scheduling, charging, delivery, ringer). A full night on the current build is the next
+measurement: `sleep_trace.txt` records the battery every 30 minutes, so the overnight number comes
+from the watch itself rather than from an adb-polluted window.
 
 ## Known defects fixed during verification
 
