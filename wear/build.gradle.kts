@@ -19,6 +19,8 @@ android {
 
     buildFeatures {
         compose = true
+        // Debug diagnostics read vendor sensor streams; guarded by BuildConfig.DEBUG.
+        buildConfig = true
     }
 
     compileOptions {

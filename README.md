@@ -81,16 +81,29 @@ Sessions shorter than 10 minutes are not stored (protection against accidental t
   button that cannot work; the app re-checks the permission on every resume.
 
 - **Power budget.** Sleep tracking must survive a night on a 628 mAh watch, so:
-  - the accelerometer is the wake-up variant registered at **1 Hz with 5-minute sensor-hub batching**
-    (`fifo=715` events on this hardware), so the CPU wakes once per batch instead of streaming samples;
-  - **no wake lock is held while tracking** — the batched sensor interrupt is the wake source. A
-    `PARTIAL_WAKE_LOCK` is taken only for the few seconds needed to build and deliver a finished
-    session (3-minute cap);
-  - PPG runs one 60 s window every **15 minutes**, the charging check every **5 minutes** instead of
-    every minute, and the battery level is logged every 30 minutes so a night's real cost is visible
-    in logcat (`Battery NN% after M min of tracking`).
-  - Previous behaviour — a session-long `PARTIAL_WAKE_LOCK` plus unbatched 5 Hz accelerometer — drained
-    a full charge overnight; that is what the batching above replaces.
+  - the accelerometer is **not streamed at all**. This firmware reports `maxDelay = 1 s` for the
+    accelerometer, so sensor-hub batching never engages (`selected batching = 0 ms`) and every sample
+    wakes the CPU — measured **12–14 %/hour**, a flat watch by morning. Instead `TYPE_SIGNIFICANT_MOTION`
+    is armed as a one-shot hardware trigger (practically free while still) and each trigger opens a
+    45-second measurement burst at 1 Hz, after which the sensor is unregistered and the trigger
+    re-armed;
+  - **no wake lock is held while tracking** — the motion trigger and an inexact 5-minute alarm are the
+    wake sources. A `PARTIAL_WAKE_LOCK` is taken only for the few seconds needed to build and deliver a
+    finished session (3-minute cap);
+  - a service heartbeat every **5 minutes** (`setAndAllowWhileIdle`) advances the detector, keeps DND in
+    step, notices the charger and logs the battery; PPG opens a 60 s window every **30 minutes**;
+  - a small `sleep_trace.txt` in the app's private storage records the start (with the sensor mode),
+    every asleep/awake transition, the vendor sleep state and the battery every 30 minutes — logcat is
+    a RAM ring buffer that an unreachable watch may recycle before anyone reads it.
+
+- **The watch has its own sleep sensors, and they are readable.** `dumpsys sensorservice` lists
+  `mobvoi_sleep` (type `33171123`) and `mobvoi_ticmotion_sleep` (`33171126`) from the pixart hub:
+  `perm: n/a`, `reportingMode=on-change`, FIFO 715. Both deliver sixteen floats whose first value is a
+  state code (`6` observed while awake). The app registers them and records every state change in
+  `sleep_trace.txt`; their meaning is being established from real nights before anything depends on
+  it. Note this is still a *sensor*, not an event API: there is no `SleepClassifyClient` on this
+  firmware (GMS has no sleep service or module, Health Services has no sleep API, Mobvoi's content
+  providers cover steps/heart rate/fitness only).
 
 - **Silent mode on its own schedule.** A separate switch with its own window (default 21:00 → 09:00,
   independent of the tracking window — sleep tracking may end at 08:00 while the watch stays quiet

@@ -220,6 +220,7 @@ class SleepTrackingService : LifecycleService() {
 
         val newCollector = SensorCollector(
             context = this,
+            onVendorSleepState = { state -> trace("vendor sleep state=$state") },
             onSignificantMotion = { ts ->
                 newDetector.markRestless(ts)
                 if (newDetector.asleep != lastAsleep) {

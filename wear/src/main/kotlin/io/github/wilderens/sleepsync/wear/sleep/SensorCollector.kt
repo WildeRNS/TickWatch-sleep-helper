@@ -36,6 +36,7 @@ class SensorCollector(
     private val onMotion: (timestampMs: Long, magnitude: Float) -> Unit,
     private val onPulse: (timestampMs: Long, bpm: Int) -> Unit,
     private val onSignificantMotion: (timestampMs: Long) -> Unit,
+    private val onVendorSleepState: (state: Int) -> Unit = {},
 ) : SensorEventListener, TriggerEventListener() {
 
     private val sensorManager = context.getSystemService(SensorManager::class.java)
@@ -50,6 +51,7 @@ class SensorCollector(
     private var streaming = false
     private var heartRegistered = false
     private var armed = false
+    private var vendorSleepState = Int.MIN_VALUE
 
     val hasAccelerometer: Boolean get() = accelSensor != null
     val hasHeartRate: Boolean get() = heartSensor != null
@@ -74,6 +76,7 @@ class SensorCollector(
             Log.w(TAG, "No significant-motion sensor: streaming accelerometer at 1 Hz (streaming=$streaming)")
         }
         Log.i(TAG, "Heart rate: ${HEART_WINDOW_MS / 1000}s window, opened on demand")
+        registerVendorSleepSensors()
         return true
     }
 
@@ -138,6 +141,47 @@ class SensorCollector(
         armed = sensorManager.requestTriggerSensor(this, sensor)
     }
 
+    /**
+     * The watch exposes its own sleep sensors from the pixart hub — `mobvoi_sleep` (33171123) and
+     * `mobvoi_ticmotion_sleep` (33171126) — with no permission attached and `reportingMode=on-change`,
+     * so they cost nothing to listen to. Each event carries sixteen floats; the first one is the state
+     * code the firmware publishes (observed `6` while awake). Values are surfaced through
+     * [onVendorSleepState] so the meaning can be established from real nights before the app relies on
+     * it for anything.
+     */
+    private fun registerVendorSleepSensors() {
+        VENDOR_SLEEP_SENSOR_TYPES.forEach { type ->
+            val sensor = sensorManager.getDefaultSensor(type)
+            if (sensor == null) {
+                Log.w(TAG, "Vendor sleep sensor type $type is not available")
+                return@forEach
+            }
+            val registered = sensorManager.registerListener(
+                vendorListener,
+                sensor,
+                SensorManager.SENSOR_DELAY_NORMAL,
+            )
+            Log.i(
+                TAG,
+                "Vendor sleep sensor ${sensor.name.trim()} type=$type registered=$registered " +
+                    "reportingMode=${sensor.reportingMode}",
+            )
+        }
+    }
+
+    private val vendorListener = object : SensorEventListener {
+        override fun onSensorChanged(event: SensorEvent) {
+            val state = event.values.firstOrNull()?.toInt() ?: return
+            if (state != vendorSleepState) {
+                vendorSleepState = state
+                Log.i(TAG, "Vendor sleep state: $state")
+                onVendorSleepState(state)
+            }
+        }
+
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+    }
+
     override fun onSensorChanged(event: SensorEvent) {
         when (event.sensor.type) {
             Sensor.TYPE_ACCELEROMETER -> {
@@ -168,5 +212,8 @@ class SensorCollector(
 
         /** PPG measurement window opened by the service heartbeat. */
         const val HEART_WINDOW_MS = 60_000L
+
+        /** Mobvoi vendor sleep sensors, see [registerVendorSleepSensors]. */
+        private val VENDOR_SLEEP_SENSOR_TYPES = listOf(33171123, 33171126)
     }
 }
