@@ -173,7 +173,8 @@ until the watch felt like waking the radio. What the app cannot do is turn the W
 on — Android forbids apps from enabling the radio — so with Wi-Fi switched off in quick settings,
 publishing fails and the state stays in the pending slot until the next attempt.
 
-Verified live on the watch (`watch.local:5555`, TicWatch Pro 5) against `http://homeassistant.local:8123`:
+Verified live on the watch (TicWatch Pro 5, real LAN address and port kept out of the repository) against a
+local `http://homeassistant.local:8123`:
 
 | Step | Log line | Home Assistant state |
 | --- | --- | --- |

@@ -28,6 +28,7 @@ enum class PublishMode {
 data class HomeAssistantSettings(
     val enabled: Boolean = false,
     val mode: PublishMode = PublishMode.STATE,
+    /** Example placeholder only: the real address is entered on the device and never committed. */
     val baseUrl: String = "http://homeassistant.local:8123",
     /** Long-lived access token of an admin user; never logged, never shown unmasked. */
     val token: String = "",
