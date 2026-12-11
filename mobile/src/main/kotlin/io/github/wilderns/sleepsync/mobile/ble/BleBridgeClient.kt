@@ -1,0 +1,334 @@
+package io.github.wilderns.sleepsync.mobile.ble
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCallback
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattDescriptor
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
+import android.bluetooth.BluetoothStatusCodes
+import android.bluetooth.le.BluetoothLeScanner
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanFilter
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.ParcelUuid
+import android.util.Log
+import androidx.core.content.ContextCompat
+import io.github.wilderns.sleepsync.shared.ble.BleFrames
+import io.github.wilderns.sleepsync.shared.ble.BleIds
+import io.github.wilderns.sleepsync.shared.ble.BridgeMessage
+import io.github.wilderns.sleepsync.shared.ble.BridgeOutbox
+import java.util.UUID
+
+/**
+ * The phone half of the BLE bridge: scans for the watch, connects, and exchanges frames.
+ *
+ * The phone is the central on purpose — it has the battery to scan and the internet to reach Home
+ * Assistant, while the watch only has to be connectable. Reconnects are retried with a growing delay;
+ * messages the caller hands over while the link is down wait in [BridgeOutbox] and leave it only when
+ * the watch acknowledges them.
+ */
+class BleBridgeClient private constructor(context: Context) {
+
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private val outbox = BridgeOutbox(prefs)
+    private val handler = Handler(Looper.getMainLooper())
+    private val writeLock = Any()
+
+    @Volatile
+    private var listener: ((BridgeMessage) -> Unit)? = null
+
+    @Volatile
+    private var gatt: BluetoothGatt? = null
+
+    @Volatile
+    private var scanner: BluetoothLeScanner? = null
+
+    @Volatile
+    private var scanning = false
+
+    @Volatile
+    private var subscribed = false
+
+    @Volatile
+    private var mtu = 23
+
+    @Volatile
+    private var transmit: BluetoothGattCharacteristic? = null
+
+    private var writeQueue = ArrayDeque<ByteArray>()
+    private val sent = HashSet<Int>()
+    private var writing = false
+    private var attempt = 0
+
+    private val reassembler = BleFrames.Reassembler()
+
+    fun setListener(listener: ((BridgeMessage) -> Unit)?) {
+        this.listener = listener
+    }
+
+    /** Begin scanning and connecting; safe to call more than once. */
+    fun start() {
+        if (scanning || gatt != null) return
+        if (!permitted(Manifest.permission.BLUETOOTH_SCAN) || !permitted(Manifest.permission.BLUETOOTH_CONNECT)) {
+            Log.w(TAG, "Bluetooth permissions missing, the bridge stays down")
+            return
+        }
+        val manager = appContext.getSystemService(BluetoothManager::class.java)
+        val adapter = manager?.adapter
+        if (adapter == null || !adapter.isEnabled) {
+            Log.w(TAG, "Bluetooth is off, retrying later")
+            retryLater()
+            return
+        }
+        val le = adapter.bluetoothLeScanner
+        if (le == null) {
+            retryLater()
+            return
+        }
+        scanner = le
+        val filter = ScanFilter.Builder()
+            .setServiceUuid(ParcelUuid(UUID.fromString(BleIds.SERVICE)))
+            .build()
+        val settings = ScanSettings.Builder()
+            // The scan stops as soon as a connection is established, so a low-latency duty cycle is
+            // affordable here and makes the first connection happen in seconds, not minutes.
+            .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+            .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
+            .build()
+        runCatching { le.startScan(listOf(filter), settings, scanCallback) }
+            .onSuccess {
+                scanning = true
+                Log.i(TAG, "Scanning for the watch bridge")
+            }
+            .onFailure { Log.w(TAG, "Cannot start scanning", it); retryLater() }
+    }
+
+    fun stop() {
+        runCatching { scanner?.stopScan(scanCallback) }
+        scanning = false
+        runCatching { gatt?.close() }
+        gatt = null
+        handler.removeCallbacksAndMessages(null)
+    }
+
+    /** Queue a message for the watch and try to send it now. */
+    fun send(message: BridgeMessage) {
+        outbox.add(message)
+        flush()
+    }
+
+    fun flush() {
+        val connection = gatt ?: return
+        val characteristic = transmit ?: return
+        if (!subscribed) return
+        // Only what has not gone out on this connection: re-encoding the whole outbox on every event
+        // made the two sides acknowledge the same message in a loop.
+        val pending = outbox.all().filterNot { it.id in sent }
+        if (pending.isEmpty()) return
+        pending.forEach { sent += it.id }
+        val frames = pending.flatMap { entry ->
+            BleFrames.encode(entry.id, entry.payload, (mtu - 3 - BleFrames.HEADER_SIZE).coerceAtLeast(BleFrames.MIN_CHUNK))
+        }
+        synchronized(writeLock) {
+            writeQueue.addAll(frames)
+        }
+        pumpWrites(connection, characteristic)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun pumpWrites(connection: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
+        synchronized(writeLock) {
+            if (writing) return
+            val next = writeQueue.firstOrNull() ?: return
+            writing = true
+            characteristic.value = next
+            characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+            if (!connection.writeCharacteristic(characteristic)) {
+                writing = false
+                Log.w(TAG, "writeCharacteristic refused, retrying in ${WRITE_RETRY_MS}ms")
+                handler.postDelayed({ pumpWrites(connection, characteristic) }, WRITE_RETRY_MS)
+            }
+        }
+    }
+
+    private fun retryLater() {
+        attempt++
+        val delayMs = (RETRY_BASE_MS * attempt).coerceAtMost(RETRY_MAX_MS)
+        handler.postDelayed({ start() }, delayMs)
+        Log.i(TAG, "Bridge retry $attempt in ${delayMs / 1000}s")
+    }
+
+    private val scanCallback = object : ScanCallback() {
+        override fun onScanResult(callbackType: Int, result: ScanResult) {
+            Log.i(TAG, "Found ${result.device.address}, rssi=${result.rssi}")
+            connect(result.device)
+        }
+
+        override fun onBatchScanResults(results: MutableList<ScanResult>) {
+            results.firstOrNull()?.let { connect(it.device) }
+        }
+
+        override fun onScanFailed(errorCode: Int) {
+            Log.w(TAG, "Scan failed: $errorCode")
+            scanning = false
+            retryLater()
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun connect(device: BluetoothDevice) {
+        if (gatt != null) return
+        runCatching { scanner?.stopScan(scanCallback) }
+        scanning = false
+        Log.i(TAG, "Connecting to ${device.address}")
+        gatt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            device.connectGatt(appContext, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
+        } else {
+            device.connectGatt(appContext, false, gattCallback)
+        }
+    }
+
+    private val gattCallback = object : BluetoothGattCallback() {
+
+        @SuppressLint("MissingPermission")
+        override fun onConnectionStateChange(connection: BluetoothGatt, status: Int, newState: Int) {
+            if (newState == BluetoothProfile.STATE_CONNECTED) {
+                attempt = 0
+                Log.i(TAG, "Connected, discovering services")
+                connection.discoverServices()
+            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                Log.i(TAG, "Disconnected (status $status)")
+                subscribed = false
+                sent.clear()
+                transmit = null
+                reassembler.reset()
+                runCatching { connection.close() }
+                gatt = null
+                retryLater()
+            }
+        }
+
+        @SuppressLint("MissingPermission")
+        override fun onServicesDiscovered(connection: BluetoothGatt, status: Int) {
+            val service = connection.getService(UUID.fromString(BleIds.SERVICE))
+            if (service == null) {
+                Log.w(TAG, "The watch does not expose the bridge service")
+                connection.disconnect()
+                return
+            }
+            val incoming = service.getCharacteristic(UUID.fromString(BleIds.TO_PHONE))
+            transmit = service.getCharacteristic(UUID.fromString(BleIds.TO_WATCH))
+            connection.requestMtu(REQUEST_MTU)
+            connection.setCharacteristicNotification(incoming, true)
+            val descriptor = incoming.getDescriptor(CCCD)
+            if (descriptor == null) {
+                Log.w(TAG, "No notification descriptor")
+                return
+            }
+            // Both supported devices run API 33+, where only the value-taking overload exists.
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                Log.w(TAG, "Android 13+ is required for the bridge")
+                return
+            }
+            val status = connection.writeDescriptor(descriptor, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+            if (status != BluetoothStatusCodes.SUCCESS) {
+                Log.w(TAG, "Cannot subscribe to notifications: $status")
+            }
+        }
+
+        override fun onMtuChanged(connection: BluetoothGatt, newMtu: Int, status: Int) {
+            mtu = newMtu
+            Log.i(TAG, "MTU is now $newMtu")
+        }
+
+        override fun onDescriptorWrite(
+            connection: BluetoothGatt,
+            descriptor: BluetoothGattDescriptor,
+            status: Int,
+        ) {
+            if (descriptor.uuid != CCCD) return
+            subscribed = status == BluetoothGatt.GATT_SUCCESS
+            Log.i(TAG, "Subscribed=$subscribed")
+            if (subscribed) flush()
+        }
+
+        override fun onCharacteristicWrite(
+            connection: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            status: Int,
+        ) {
+            synchronized(writeLock) {
+                writing = false
+                // Without this the head of the queue was written forever: the callback advanced
+                // nothing, so the same frame went out again and again.
+                if (status == BluetoothGatt.GATT_SUCCESS) writeQueue.removeFirstOrNull()
+            }
+            if (status != BluetoothGatt.GATT_SUCCESS) Log.w(TAG, "Write failed with status $status")
+            transmit?.let { pumpWrites(connection, it) }
+        }
+
+        // The deprecated overload is still the one the platform calls on every Android version.
+        @Deprecated("Deprecated in Java")
+        override fun onCharacteristicChanged(
+            connection: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+        ) {
+            onFrame(characteristic.value ?: return)
+        }
+
+        override fun onCharacteristicChanged(
+            connection: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            value: ByteArray,
+        ) {
+            onFrame(value)
+        }
+    }
+
+    private fun onFrame(frame: ByteArray) {
+        val received = reassembler.feed(frame) ?: return
+        val message = BridgeMessage.decode(received.body) ?: run {
+            Log.w(TAG, "Dropping an undecodable message")
+            return
+        }
+        if (message is BridgeMessage.Ack) {
+            outbox.remove(message.messageId)
+            Log.i(TAG, "Watch acknowledged ${message.messageId}, ${outbox.pendingCount()} left")
+            return
+        }
+        send(BridgeMessage.Ack(received.messageId))
+        listener?.invoke(message)
+    }
+
+    private fun permitted(permission: String): Boolean =
+        ContextCompat.checkSelfPermission(appContext, permission) == PackageManager.PERMISSION_GRANTED
+
+    companion object {
+        private const val TAG = "BleBridge"
+        private const val PREFS = "bridge_outbox"
+        private const val REQUEST_MTU = 517
+        private const val RETRY_BASE_MS = 10_000L
+        private const val RETRY_MAX_MS = 120_000L
+        private const val WRITE_RETRY_MS = 250L
+        private val CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+
+        @Volatile
+        private var instance: BleBridgeClient? = null
+
+        fun get(context: Context): BleBridgeClient =
+            instance ?: synchronized(this) {
+                instance ?: BleBridgeClient(context).also { instance = it }
+            }
+    }
+}

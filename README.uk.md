@@ -4,7 +4,7 @@
 
 Трекінг сну на Wear OS (TicWatch Pro 5) з передачею сесій на телефон.
 
-- `applicationId` (обидва застосунки): `io.github.wilderens.sleepsync`
+- `applicationId` (обидва застосунки): `io.github.wilderns.sleepsync`
 - Ліцензія: MIT
 - Мови: англійська (основна), українська
 
@@ -72,7 +72,7 @@
   через adb:
 
   ```bash
-  adb shell cmd notification allow_dnd io.github.wilderens.sleepsync
+  adb shell cmd notification allow_dnd io.github.wilderns.sleepsync
   ```
 
   Той самий дозвіл потрібен і для вікна беззвучного режиму (див. нижче).
@@ -254,9 +254,9 @@ echo "sdk.dir=$HOME/Android/Sdk" > local.properties   # свій шлях до A
 
 ```bash
 adb install -r wear/build/outputs/apk/debug/wear-debug.apk
-adb shell pm grant io.github.wilderens.sleepsync android.permission.BODY_SENSORS
-adb shell pm grant io.github.wilderens.sleepsync android.permission.ACTIVITY_RECOGNITION
-adb shell pm grant io.github.wilderens.sleepsync android.permission.POST_NOTIFICATIONS
+adb shell pm grant io.github.wilderns.sleepsync android.permission.BODY_SENSORS
+adb shell pm grant io.github.wilderns.sleepsync android.permission.ACTIVITY_RECOGNITION
+adb shell pm grant io.github.wilderns.sleepsync android.permission.POST_NOTIFICATIONS
 ```
 
 Телефон:
@@ -265,7 +265,7 @@ adb shell pm grant io.github.wilderens.sleepsync android.permission.POST_NOTIFIC
 adb install -r mobile/build/outputs/apk/debug/mobile-debug.apk
 ```
 
-Обидва застосунки мають applicationId `io.github.wilderens.sleepsync` — це нормальна практика для
+Обидва застосунки мають applicationId `io.github.wilderns.sleepsync` — це нормальна практика для
 пари wear+phone (спільний підпис, сумісність Data Layer), але означає, що вони не встановляться
 одночасно на один пристрій.
 

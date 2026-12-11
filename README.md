@@ -4,7 +4,7 @@
 
 Sleep tracking on Wear OS (TicWatch Pro 5) with sessions delivered to the phone.
 
-- `applicationId` (both apps): `io.github.wilderens.sleepsync`
+- `applicationId` (both apps): `io.github.wilderns.sleepsync`
 - License: MIT
 - Languages: English (default), Ukrainian
 
@@ -70,7 +70,7 @@ Sessions shorter than 10 minutes are not stored (protection against accidental t
   nothing on the watch. Grant it over adb:
 
   ```bash
-  adb shell cmd notification allow_dnd io.github.wilderens.sleepsync
+  adb shell cmd notification allow_dnd io.github.wilderns.sleepsync
   ```
 
   The same access is needed by the silent-mode window (see below).
@@ -253,9 +253,9 @@ Watch (wireless debugging already paired, `adb devices` should list
 
 ```bash
 adb install -r wear/build/outputs/apk/debug/wear-debug.apk
-adb shell pm grant io.github.wilderens.sleepsync android.permission.BODY_SENSORS
-adb shell pm grant io.github.wilderens.sleepsync android.permission.ACTIVITY_RECOGNITION
-adb shell pm grant io.github.wilderens.sleepsync android.permission.POST_NOTIFICATIONS
+adb shell pm grant io.github.wilderns.sleepsync android.permission.BODY_SENSORS
+adb shell pm grant io.github.wilderns.sleepsync android.permission.ACTIVITY_RECOGNITION
+adb shell pm grant io.github.wilderns.sleepsync android.permission.POST_NOTIFICATIONS
 ```
 
 Phone:
@@ -264,7 +264,7 @@ Phone:
 adb install -r mobile/build/outputs/apk/debug/mobile-debug.apk
 ```
 
-Both apps share the `io.github.wilderens.sleepsync` applicationId, which is normal for a wear+phone
+Both apps share the `io.github.wilderns.sleepsync` applicationId, which is normal for a wear+phone
 pair (same signature, Data Layer compatibility) but means they cannot be installed on the same
 device at the same time.
 

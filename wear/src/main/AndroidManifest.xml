@@ -87,7 +87,7 @@
             android:name=".ha.HaRetryReceiver"
             android:exported="false">
             <intent-filter>
-                <action android:name="io.github.wilderens.sleepsync.wear.HA_RETRY" />
+                <action android:name="io.github.wilderns.sleepsync.wear.HA_RETRY" />
             </intent-filter>
         </receiver>
 
@@ -101,8 +101,8 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
                 <action android:name="android.intent.action.ACTION_POWER_CONNECTED" />
                 <action android:name="android.intent.action.ACTION_POWER_DISCONNECTED" />
-                <action android:name="io.github.wilderens.sleepsync.wear.ALARM_START" />
-                <action android:name="io.github.wilderens.sleepsync.wear.ALARM_STOP" />
+                <action android:name="io.github.wilderns.sleepsync.wear.ALARM_START" />
+                <action android:name="io.github.wilderns.sleepsync.wear.ALARM_STOP" />
             </intent-filter>
         </receiver>
     </application>
