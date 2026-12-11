@@ -188,8 +188,16 @@ not need Wi-Fi on, and a night is stored even if the watch never sees a network.
 - Permissions: `BLUETOOTH_ADVERTISE` + `BLUETOOTH_CONNECT` on the watch, `BLUETOOTH_SCAN` +
   `BLUETOOTH_CONNECT` on the phone, granted once with `adb shell pm grant <package> <permission>`;
   `ACCESS_NOTIFICATION_POLICY` (DND access) is still needed on both sides to apply a remote state.
-- Status: **the protocol and the framing are unit-tested; the radio link itself has not yet been
-  verified on hardware** — the two devices were away from the machines when this was built.
+- Cost on the watch: advertising runs in `LOW_POWER` while the phone is away (roughly 0.3-0.8 % of a
+  night), the phone asks for a 100-200 ms connection interval on connect (the initial 30-50 ms interval
+  is what actually costs power), and the watch stops advertising while the link is up. Nothing on the
+  watch touches Wi-Fi any more. Measured reference for the whole night before the bridge was
+  1.3 %/hour; the bridge is expected to stay inside that order of magnitude, and the battery line in
+  `sleep_trace.txt` plus `dumpsys batterystats` is what will prove it.
+- Status: the framing and protocol are unit-tested **and the radio link is verified on hardware**
+  (advertising → scan → connect → MTU 517 → subscribe → acknowledged messages both ways, queues
+  draining to zero). What has not been seen end to end yet is a full night travelling from the watch
+  through the phone into Home Assistant.
 
 The direct Wi-Fi path is still in the code as a fallback (a `binary_sensor` or helper writes), and
 `Wear OS drops Wi-Fi while the screen is off, so every publish first asks for a Wi-Fi network
