@@ -17,6 +17,7 @@
     <string name="status_permissions_missing">Без BODY_SENSORS пульс недоступний</string>
     <string name="status_charging_refused">Годинник на зарядці — трекінг не запущено</string>
     <string name="status_charging_stopped">Годинник на зарядці — запис зупинено</string>
+    <string name="status_sleep_finished">Сон завершено — сесію надіслано на телефон</string>
     <string name="status_short_session">Занадто коротка сесія, не збережено</string>
     <string name="status_next_start">Наступний старт о %1$s</string>
     <string name="status_queue_empty">Черга порожня</string>

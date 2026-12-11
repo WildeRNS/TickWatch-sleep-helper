@@ -3,9 +3,12 @@ package io.github.wilderens.sleepsync.mobile.sync
 import android.util.Log
 import com.google.android.gms.wearable.MessageEvent
 import com.google.android.gms.wearable.WearableListenerService
+import io.github.wilderens.sleepsync.mobile.data.LiveStateRepository
 import io.github.wilderens.sleepsync.mobile.data.SettingsRepository
 import io.github.wilderens.sleepsync.mobile.data.SleepRepository
+import io.github.wilderens.sleepsync.shared.LiveSleepState
 import io.github.wilderens.sleepsync.shared.SLEEP_SCHEDULE_STATE_PATH
+import io.github.wilderens.sleepsync.shared.SLEEP_STATE_PATH
 import io.github.wilderens.sleepsync.shared.SLEEP_SESSION_PATH
 import io.github.wilderens.sleepsync.shared.SleepSchedule
 import io.github.wilderens.sleepsync.shared.SleepSession
@@ -25,6 +28,7 @@ class SleepWearListenerService : WearableListenerService() {
         when (event.path) {
             SLEEP_SESSION_PATH -> handleSession(event)
             SLEEP_SCHEDULE_STATE_PATH -> handleSchedule(event)
+            SLEEP_STATE_PATH -> handleState(event)
             else -> Log.d(TAG, "Ignoring path ${event.path}")
         }
     }
@@ -37,6 +41,17 @@ class SleepWearListenerService : WearableListenerService() {
             Log.i(TAG, "Session ${session.sessionId} received from ${event.sourceNodeId}")
         }.onFailure {
             Log.e(TAG, "Failed to parse a session from ${event.sourceNodeId}", it)
+        }
+    }
+
+    private fun handleState(event: MessageEvent) {
+        runCatching {
+            json.decodeFromString(LiveSleepState.serializer(), String(event.data, Charsets.UTF_8))
+        }.onSuccess { state ->
+            LiveStateRepository.get(applicationContext).update(state)
+            Log.i(TAG, "Live state from ${event.sourceNodeId}: running=${state.sessionRunning} asleep=${state.asleep}")
+        }.onFailure {
+            Log.e(TAG, "Failed to parse a live state from ${event.sourceNodeId}", it)
         }
     }
 

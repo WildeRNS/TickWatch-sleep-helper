@@ -25,4 +25,11 @@
     <string name="stage_rem">REM</string>
     <string name="duration_hours_minutes">%1$d год %2$d хв</string>
     <string name="duration_minutes">%1$d хв</string>
+    <string name="live_title">Зараз</string>
+    <string name="live_asleep">Спить</string>
+    <string name="live_awake_tracking">Трекінг — сну ще не виявлено</string>
+    <string name="live_idle">Не відслідковується</string>
+    <string name="live_since">Спить з %1$s</string>
+    <string name="live_started">Трекінг з %1$s</string>
+    <string name="live_no_session">Годинник зараз не відслідковує</string>
 </resources>

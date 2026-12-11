@@ -26,6 +26,8 @@ import io.github.wilderens.sleepsync.wear.schedule.ScheduleReceiver
 import io.github.wilderens.sleepsync.wear.schedule.SleepScheduleStore
 import io.github.wilderens.sleepsync.wear.schedule.SleepScheduler
 import io.github.wilderens.sleepsync.wear.schedule.StopState
+import io.github.wilderens.sleepsync.shared.LiveSleepState
+import io.github.wilderens.sleepsync.wear.sync.LiveStateSender
 import io.github.wilderens.sleepsync.wear.sync.PendingQueue
 import io.github.wilderens.sleepsync.wear.sync.SleepSender
 import kotlinx.coroutines.CoroutineScope
@@ -57,6 +59,8 @@ class SleepTrackingService : LifecycleService() {
     private var lastAsleep = false
     private var lastBatteryLogMs = 0L
     private var lastHeartbeatMs = 0L
+    private var dndReasserts = 0
+    private var lastLiveStateKey: List<Any?>? = null
     private var lastHeartWindowMs = 0L
     private var motionCount = 0
     private var pulseCount = 0
@@ -90,6 +94,7 @@ class SleepTrackingService : LifecycleService() {
         )
         applyDetectedState()
         syncDndWithDetection()
+        reassertDndIfOverridden()
         if (ChargingState.isCharging(this)) {
             TrackingState.charging.value = true
             Log.i(TAG, "Watch is charging — finishing the session (periodic check)")
@@ -228,9 +233,23 @@ class SleepTrackingService : LifecycleService() {
 
         val newCollector = SensorCollector(
             context = this,
-            onVendorSleepState = { state -> trace("vendor sleep state=$state") },
+            onVendorSleepState = { state ->
+                trace("vendor sleep state=$state")
+                // 6 is the firmware's own "awake" code (seen all day, never during a night), so it
+                // reinforces the wake-up instead of waiting for consecutive trigger minutes.
+                if (state == SensorCollector.VENDOR_STATE_AWAKE && newDetector.asleep) {
+                    Log.i(TAG, "Vendor sleep sensor reports awake — ending the night")
+                    newDetector.markAwake(System.currentTimeMillis())
+                    applyDetectedState()
+                }
+            },
             onSignificantMotion = { ts ->
-                newDetector.markRestless(ts)
+                if (newDetector.asleep) {
+                    Log.i(TAG, "Significant motion while asleep — ending the night")
+                    newDetector.markAwake(ts)
+                } else {
+                    newDetector.markRestless(ts)
+                }
                 applyDetectedState()
             },
             onMotion = { ts, magnitude ->
@@ -257,8 +276,11 @@ class SleepTrackingService : LifecycleService() {
 
         TrackingState.running.value = true
         TrackingState.startedAtMs.value = sessionStartedAt
+        lastLiveStateKey = null
+        publishLiveState()
         lastHeartbeatMs = 0L
         lastHeartWindowMs = 0L
+        dndReasserts = 0
         heartbeat()
         TrackingState.status.value = when {
             !started -> getString(R.string.status_no_accelerometer)
@@ -277,10 +299,17 @@ class SleepTrackingService : LifecycleService() {
      * Turns Do not disturb on only while the detector is confident the wearer is asleep, and
      * restores the previous filter as soon as waking is confirmed or tracking stops.
      */
-    /** Publishes the detector's current verdict: state, trace line, DND. */
+    /**
+     * Publishes the detector's current verdict: UI state, trace line, the phone and DND.
+     *
+     * When a confirmed sleep ends, the night is over: the session is finished and delivered right
+     * away instead of running until the window closes, and auto start is suppressed for the rest of
+     * the window so the schedule does not begin a second session the same morning.
+     */
     private fun applyDetectedState() {
         val activeDetector = detector ?: return
         if (activeDetector.asleep == lastAsleep) return
+        val wasAsleep = lastAsleep
         lastAsleep = activeDetector.asleep
         TrackingState.asleep.value = lastAsleep
         Log.i(
@@ -288,6 +317,49 @@ class SleepTrackingService : LifecycleService() {
             "Sleep state changed: asleep=$lastAsleep (asleep so far ${activeDetector.asleepTotalMs / 1000}s)",
         )
         trace("detected asleep=$lastAsleep")
+        publishLiveState()
+
+        if (wasAsleep && !lastAsleep) {
+            StopState(this).markManualStop()
+            trace("auto start suppressed: sleep finished")
+            stopTracking(reason = getString(R.string.status_sleep_finished))
+        }
+    }
+
+    /** Sends the live state to the phone, but only when it actually differs from the last one. */
+    private fun publishLiveState() {
+        val activeDetector = detector
+        val running = TrackingState.running.value
+        val asleep = activeDetector?.asleep == true
+        val since = activeDetector?.asleepSinceMs
+        val key = listOf(running, asleep, since)
+        if (key == lastLiveStateKey) return
+        lastLiveStateKey = key
+        val state = LiveSleepState(
+            sessionRunning = running,
+            asleep = asleep,
+            sessionStartedUtcMs = TrackingState.startedAtMs.value,
+            asleepSinceUtcMs = since,
+            updatedAtUtcMs = System.currentTimeMillis(),
+        )
+        workScope.launch {
+            runCatching { LiveStateSender(this@SleepTrackingService).send(state) }
+        }
+    }
+
+    /**
+     * Keeps DND ours for as long as the night lasts, without fighting forever: the watch's own
+     * scheduled night mode can end in the middle of a session and drop the filter, which is exactly
+     * what happened at 07:15 on a real night. Capped per session so a deliberate user switch-off is
+     * not wrestled with repeatedly.
+     */
+    private fun reassertDndIfOverridden() {
+        if (!TrackingState.asleep.value) return
+        if (dndReasserts >= MAX_DND_REASSERTS) return
+        if (!DndController(this).reassertIfOverridden()) return
+        dndReasserts++
+        Log.i(TAG, "DND re-applied after an external change ($dndReasserts/$MAX_DND_REASSERTS)")
+        trace("dnd re-applied after external change")
     }
 
     private fun syncDndWithDetection() {
@@ -323,8 +395,10 @@ class SleepTrackingService : LifecycleService() {
         TrackingState.dndActive.value = false
         TrackingState.running.value = false
         TrackingState.startedAtMs.value = null
-
+        // Clear the detector first: the live state must not claim "asleep" for a finished session.
         detector = null
+        lastAsleep = false
+        publishLiveState()
         if (activeDetector != null && wasRunning) {
             val startedAt = sessionStartedAt
             workScope.launch {
@@ -511,6 +585,7 @@ class SleepTrackingService : LifecycleService() {
         private const val HEARTBEAT_MS = 5 * 60_000L
         private const val MIN_HEARTBEAT_GAP_MS = 60_000L
         private const val HEART_WINDOW_PERIOD_MS = 30 * 60_000L
+        private const val MAX_DND_REASSERTS = 2
         private const val BATTERY_LOG_MS = 30 * 60_000L
         private const val RC_HEARTBEAT = 1005
         private const val TRACE_FILE = "sleep_trace.txt"

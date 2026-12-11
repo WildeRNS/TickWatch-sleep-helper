@@ -96,6 +96,13 @@ Sessions shorter than 10 minutes are not stored (protection against accidental t
     10–20 minutes after you lie down. That lag is the price of not streaming sensors; it is measured,
     not guesswork (`origWhen 10:53:20` delivered at `10:55:35`, one firing skipped when a stop alarm
     arrived first);
+  - **a confirmed sleep ending ends the night**: a significant-motion trigger (or the vendor sensor's
+    own `6` = awake code) while the detector holds "asleep" finishes the session immediately and sends
+    it, instead of recording until the window closes. Auto start is then suppressed for the rest of
+    that window, so the schedule does not begin a second session the same morning;
+  - **the phone sees the night live**: every start, stop and asleep/awake transition is pushed over the
+    Data Layer on `/sleep/state` and rendered as a "Right now" card — sleeping since 21:14 — without
+    waiting for the finished session;
   - a small `sleep_trace.txt` in the app's private storage records the start (with the sensor mode),
     every asleep/awake transition, the vendor sleep state and the battery every 30 minutes — logcat is
     a RAM ring buffer that an unreachable watch may recycle before anyone reads it.

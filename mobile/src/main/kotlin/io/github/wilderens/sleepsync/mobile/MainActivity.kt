@@ -28,13 +28,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
+import io.github.wilderens.sleepsync.shared.LiveSleepState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import java.text.SimpleDateFormat
+import java.util.Locale
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.wilderens.sleepsync.mobile.data.LiveStateRepository
 import io.github.wilderens.sleepsync.mobile.data.SettingsRepository
 import io.github.wilderens.sleepsync.mobile.data.SleepRepository
 import io.github.wilderens.sleepsync.shared.SleepSchedule
@@ -63,6 +67,7 @@ fun MobileApp() {
     val sessions by sessionsRepository.sessions.collectAsStateWithLifecycle()
     val schedule by settings.schedule.collectAsStateWithLifecycle()
     val synced by settings.synced.collectAsStateWithLifecycle()
+    val live by LiveStateRepository.get(context).state.collectAsStateWithLifecycle()
 
     fun persist(updated: SleepSchedule) {
         settings.updateLocal(updated)
@@ -83,6 +88,7 @@ fun MobileApp() {
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            item { LiveStateCard(live) }
             item { ScheduleCard(schedule, synced, ::persist) }
 
             if (sessions.isEmpty()) {
@@ -95,6 +101,42 @@ fun MobileApp() {
         }
     }
 }
+
+/**
+ * What the watch is doing right now.
+ *
+ * Fed by [io.github.wilderens.sleepsync.shared.SLEEP_STATE_PATH] messages, which the watch sends the
+ * moment detection changes — so the phone shows "sleeping since 21:14" during the night instead of
+ * only after the session arrives.
+ */
+@Composable
+private fun LiveStateCard(state: LiveSleepState?) {
+    val asleep = state?.asleep == true
+    val running = state?.sessionRunning == true
+    val title = when {
+        asleep -> stringResource(R.string.live_asleep)
+        running -> stringResource(R.string.live_awake_tracking)
+        else -> stringResource(R.string.live_idle)
+    }
+    val detail = when {
+        asleep && state?.asleepSinceUtcMs != null ->
+            stringResource(R.string.live_since, formatClock(state.asleepSinceUtcMs!!))
+        running && state?.sessionStartedUtcMs != null ->
+            stringResource(R.string.live_started, formatClock(state.sessionStartedUtcMs!!))
+        else -> stringResource(R.string.live_no_session)
+    }
+
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(text = stringResource(R.string.live_title), style = MaterialTheme.typography.titleMedium)
+            Text(text = title, style = MaterialTheme.typography.bodyLarge)
+            Text(text = detail, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+private fun formatClock(utcMs: Long): String =
+    SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(utcMs))
 
 @Composable
 private fun ScheduleCard(

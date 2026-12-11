@@ -14,6 +14,24 @@ const val SLEEP_SCHEDULE_REQUEST_PATH = "/sleep/schedule/request"
 /** Watch -> phone: current schedule state (reply to set/request and after local changes). */
 const val SLEEP_SCHEDULE_STATE_PATH = "/sleep/schedule/state"
 
+/** Watch -> phone: live tracking state, sent on every start, stop and asleep/awake transition. */
+const val SLEEP_STATE_PATH = "/sleep/state"
+
+/**
+ * What the watch is doing right now.
+ *
+ * Sent the moment detection changes rather than with the finished session, so the phone can show
+ * "sleeping since 21:14" while the night is still going on.
+ */
+@Serializable
+data class LiveSleepState(
+    val sessionRunning: Boolean,
+    val asleep: Boolean,
+    val sessionStartedUtcMs: Long? = null,
+    val asleepSinceUtcMs: Long? = null,
+    val updatedAtUtcMs: Long,
+)
+
 /**
  * Automatic sleep tracking schedule.
  *

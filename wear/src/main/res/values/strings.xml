@@ -17,6 +17,7 @@
     <string name="status_permissions_missing">BODY_SENSORS is required for heart rate</string>
     <string name="status_charging_refused">Watch is charging — tracking not started</string>
     <string name="status_charging_stopped">Watch is charging — recording stopped</string>
+    <string name="status_sleep_finished">Sleep finished — session sent to the phone</string>
     <string name="status_short_session">Too short session, not saved</string>
     <string name="status_next_start">Next start at %1$s</string>
     <string name="status_queue_empty">Queue is empty</string>

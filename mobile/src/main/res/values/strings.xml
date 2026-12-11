@@ -25,4 +25,11 @@
     <string name="stage_rem">REM</string>
     <string name="duration_hours_minutes">%1$d h %2$d min</string>
     <string name="duration_minutes">%1$d min</string>
+    <string name="live_title">Right now</string>
+    <string name="live_asleep">Sleeping</string>
+    <string name="live_awake_tracking">Tracking — no sleep detected yet</string>
+    <string name="live_idle">Not tracking</string>
+    <string name="live_since">Sleeping since %1$s</string>
+    <string name="live_started">Tracking since %1$s</string>
+    <string name="live_no_session">The watch is not tracking right now</string>
 </resources>

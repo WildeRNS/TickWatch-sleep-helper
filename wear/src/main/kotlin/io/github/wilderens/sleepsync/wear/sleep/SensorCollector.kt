@@ -215,5 +215,8 @@ class SensorCollector(
 
         /** Mobvoi vendor sleep sensors, see [registerVendorSleepSensors]. */
         private val VENDOR_SLEEP_SENSOR_TYPES = listOf(33171123, 33171126)
+
+        /** The value `mobvoi_sleep` publishes while the wearer is awake; 7–10 are sleep codes. */
+        const val VENDOR_STATE_AWAKE = 6
     }
 }

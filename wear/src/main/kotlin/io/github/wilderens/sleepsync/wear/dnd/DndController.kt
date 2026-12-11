@@ -88,6 +88,27 @@ class DndController(context: Context) {
         }
     }
 
+    /**
+     * Re-applies DND when something else changed the filter while we are meant to hold it.
+     *
+     * The watch's own scheduled night mode writes the same system knob: a 23:00–07:00 rule ended at
+     * 07:00 and dropped the filter back to priority, silently overriding ours while the detector was
+     * still holding the night. Returns true when it had to re-assert.
+     */
+    fun reassertIfOverridden(): Boolean {
+        val manager = notificationManager ?: return false
+        if (!isApplied() || !manager.isNotificationPolicyAccessGranted) return false
+        if (manager.currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_NONE) return false
+        Log.w(TAG, "DND was switched off by something else while sleeping — re-applying")
+        return runCatching {
+            manager.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_NONE)
+            true
+        }.getOrElse {
+            Log.e(TAG, "Failed to re-apply DND", it)
+            false
+        }
+    }
+
     /** Restores the filter that was active before sleep. Safe to call repeatedly. */
     fun restore() {
         if (!isApplied()) return

@@ -122,6 +122,24 @@ class SleepDetector(
         epochIndex += 1
     }
 
+    /**
+     * Ends a confirmed sleep on a hardware motion trigger.
+     *
+     * The trigger arrives as isolated events minutes apart (29 of them in ten hours on a real
+     * night), so requiring [RESTLESS_TO_WAKE_MS] of *consecutive* restless slices meant a real
+     * morning wake-up — 07:04 and 07:11 on the watch — never ended the night. Significant motion is
+     * already the platform's own filter for "this person moved properly", so one while asleep is a
+     * wake; a single stir before sleep is confirmed still only marks a restless slice.
+     */
+    fun markAwake(timestampMs: Long) {
+        markRestless(timestampMs)
+        if (!asleep) return
+        asleep = false
+        asleepUntilMs = timestampMs
+        restlessRunMs = 0
+        restlessRunStartMs = null
+    }
+
     fun addPulse(timestampMs: Long, bpm: Int) {
         if (bpm in 25..220) pulses += PulseSample(timestampMs, bpm)
     }
