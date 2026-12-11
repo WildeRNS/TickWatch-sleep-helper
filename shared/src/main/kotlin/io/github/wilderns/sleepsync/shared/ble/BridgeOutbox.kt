@@ -13,8 +13,15 @@ import kotlinx.serialization.json.Json
  * Both ends keep one of these, and both keep it on disk: BLE is only up while the two devices are in
  * range, and "the watch recorded a night but the phone was charging in another room" must not mean
  * "the night is gone". Entries leave the queue only on an explicit [BridgeMessage.Ack].
+ *
+ * Only finished sessions are worth keeping on disk. Snapshots — the quiet state, the sync switch — are
+ * re-sent from the current device state whenever the link comes back, so keeping an old copy would only
+ * mean replaying a value the user has already changed.
  */
 class BridgeOutbox(private val prefs: SharedPreferences) {
+
+    /** Messages that live only for this process; see the class note. */
+    private val ephemeral = mutableListOf<Pair<Int, ByteArray>>()
 
     @Serializable
     private data class Stored(val id: Int, val body: String)
@@ -23,8 +30,12 @@ class BridgeOutbox(private val prefs: SharedPreferences) {
     private val serializer = ListSerializer(Stored.serializer())
 
     /** Queues [message] and returns the id it was given, so the caller can log or test. */
-    fun add(message: BridgeMessage): Int {
+    fun add(message: BridgeMessage, keep: Boolean = true): Int {
         val id = nextId()
+        if (!keep) {
+            ephemeral += id to BridgeMessage.encode(message)
+            return id
+        }
         val updated = load().filterNot { it.first == id } + (id to BridgeMessage.encode(message))
         write(updated)
         if (updated.size > MAX_MESSAGES) {
@@ -35,15 +46,19 @@ class BridgeOutbox(private val prefs: SharedPreferences) {
         return id
     }
 
-    fun all(): List<Entry> = load().map { Entry(it.first, it.second) }
+    fun all(): List<Entry> = (load() + ephemeral).map { Entry(it.first, it.second) }
 
     fun remove(id: Int) {
+        ephemeral.removeAll { it.first == id }
         write(load().filterNot { it.first == id })
     }
 
-    fun pendingCount(): Int = load().size
+    fun pendingCount(): Int = load().size + ephemeral.size
 
-    fun clear() = prefs.edit().remove(KEY_MESSAGES).apply()
+    fun clear() {
+        ephemeral.clear()
+        prefs.edit().remove(KEY_MESSAGES).apply()
+    }
 
     private fun nextId(): Int {
         val next = prefs.getInt(KEY_NEXT_ID, 1)

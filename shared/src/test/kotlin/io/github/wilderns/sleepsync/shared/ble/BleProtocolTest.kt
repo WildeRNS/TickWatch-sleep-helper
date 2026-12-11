@@ -27,6 +27,13 @@ class BleProtocolTest {
     }
 
     @Test
+    fun `the settings message keeps the switch value and its origin`() {
+        val sent = BridgeMessage.Settings(syncQuiet = false, atUtcMs = 99L, origin = BridgeMessage.ORIGIN_WATCH)
+        val decoded = BridgeMessage.decode(BridgeMessage.encode(sent))
+        assertEquals(sent, decoded)
+    }
+
+    @Test
     fun `a five kilobyte session is reassembled byte for byte`() {
         val body = Random(11).nextBytes(5_000)
         val received = roundTrip(body, messageId = 512, 20)

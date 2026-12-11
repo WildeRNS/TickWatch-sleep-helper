@@ -183,8 +183,21 @@ not need Wi-Fi on, and a night is stored even if the watch never sees a network.
   acknowledges it. "The phone was charging in another room" therefore delays a night instead of
   losing it; the outbox is bounded to 32 messages and the watch keeps at most three sessions with the
   heart-rate series reduced to 360 points.
-- Quiet sync: each side watches `ACTION_INTERRUPTION_FILTER_CHANGED` and `RINGER_MODE_CHANGED`,
-  sends its state with an `origin`, and applies the other side's state without echoing it back.
+- Quiet sync has a switch of its own, on both devices, and the switch value travels the same bridge
+  (`BridgeMessage.Settings`), so it reads the same wherever it is opened. Each side watches
+  `ACTION_INTERRUPTION_FILTER_CHANGED` and `RINGER_MODE_CHANGED`, sends its state with an `origin`,
+  and applies the other side's state without echoing it back. With the switch off nothing is sent nor
+  applied, and the mode that is already set stays exactly as it is — the bridge never flips DND behind
+  the user's back. The timestamp of the last deliberate change travels with the value, so a stale copy
+  sitting in a queue cannot undo a newer press, and snapshots are not queued on disk at all: the current
+  state is re-sent whenever the link comes back.
+- The quiet receiver is registered `RECEIVER_EXPORTED`: on targetSdk 33+ a `NOT_EXPORTED` receiver
+  silently drops the system's `RINGER_MODE_CHANGED` (the log shows `Exported Denial`), which would make
+  the mirroring look like it works only at connect time.
+- The peripheral has a watchdog: if the phone aborts a GATT connect (status 133/147) the watch never gets
+  a disconnect callback and would stay non-advertising, so every 60 s the real
+  `getConnectedDevices(GATT_SERVER)` list is compared with the remembered central and advertising
+  resumes when the link exists only in memory.
 - Permissions: `BLUETOOTH_ADVERTISE` + `BLUETOOTH_CONNECT` on the watch, `BLUETOOTH_SCAN` +
   `BLUETOOTH_CONNECT` on the phone, granted once with `adb shell pm grant <package> <permission>`;
   `ACCESS_NOTIFICATION_POLICY` (DND access) is still needed on both sides to apply a remote state.
@@ -194,7 +207,10 @@ not need Wi-Fi on, and a night is stored even if the watch never sees a network.
   watch touches Wi-Fi any more. Measured reference for the whole night before the bridge was
   1.3 %/hour; the bridge is expected to stay inside that order of magnitude, and the battery line in
   `sleep_trace.txt` plus `dumpsys batterystats` is what will prove it.
-- Status: the framing and protocol are unit-tested **and the radio link is verified on hardware**
+- Status: the framing and protocol are unit-tested **and the radio link is verified on hardware**;
+  the quiet switch was verified live as well (switch value mirrored both ways, DND on/off mirrored
+  phone → watch with `changed=true` and the echo suppressed, and with the switch off a real
+  `zen_mode=2` produced no message at all)
   (advertising → scan → connect → MTU 517 → subscribe → acknowledged messages both ways, queues
   draining to zero). What has not been seen end to end yet is a full night travelling from the watch
   through the phone into Home Assistant.

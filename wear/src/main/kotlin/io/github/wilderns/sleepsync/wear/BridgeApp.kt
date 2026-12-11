@@ -11,6 +11,7 @@ import android.media.AudioManager
 import android.util.Log
 import io.github.wilderns.sleepsync.shared.ble.BridgeMessage
 import io.github.wilderns.sleepsync.shared.ble.QuietControl
+import io.github.wilderns.sleepsync.shared.ble.QuietSync
 import io.github.wilderns.sleepsync.shared.ble.QuietSnapshot
 import io.github.wilderns.sleepsync.wear.ble.BleBridgeServer
 
@@ -31,11 +32,19 @@ class BridgeApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        QuietSync.load(this)
         val server = BleBridgeServer.get(this)
         server.setListener(::onMessage)
         // Force a send on every new connection: the phone may have missed a change while away.
         server.onPeerConnected = {
             lastSentQuiet = null
+            server.send(
+                BridgeMessage.Settings(
+                    syncQuiet = QuietSync.enabled.value,
+                    atUtcMs = QuietSync.changedAt(),
+                    origin = BridgeMessage.ORIGIN_WATCH,
+                ),
+            )
             sendQuiet(readQuietKey())
         }
         server.start()
@@ -43,12 +52,28 @@ class BridgeApp : Application() {
     }
 
     private fun onMessage(message: BridgeMessage) {
-        if (message !is BridgeMessage.Quiet) return
-        if (message.origin == BridgeMessage.ORIGIN_WATCH) return
-        QuietControl.apply(this, QuietSnapshot(message.dnd, message.ringerMode)).let { changed ->
-            Log.i(TAG, "Applied the phone quiet state: dnd=${message.dnd} ringer=${message.ringerMode} changed=$changed")
+        when (message) {
+            is BridgeMessage.Settings -> {
+                if (message.origin == BridgeMessage.ORIGIN_WATCH) return
+                val applied = QuietSync.applyRemote(this, message.syncQuiet, message.atUtcMs)
+                if (!message.syncQuiet) lastSentQuiet = null
+                Log.i(TAG, "Phone set quiet sync to ${message.syncQuiet} applied=$applied")
+            }
+
+            is BridgeMessage.Quiet -> {
+                if (message.origin == BridgeMessage.ORIGIN_WATCH) return
+                if (!QuietSync.enabled.value) {
+                    Log.i(TAG, "Quiet sync is off, ignoring the phone state")
+                    return
+                }
+                QuietControl.apply(this, QuietSnapshot(message.dnd, message.ringerMode)).let { changed ->
+                    Log.i(TAG, "Applied the phone quiet state: dnd=${message.dnd} ringer=${message.ringerMode} changed=$changed")
+                }
+                lastSentQuiet = readQuietKey()
+            }
+
+            else -> Unit
         }
-        lastSentQuiet = readQuietKey()
     }
 
     private fun registerQuietReceiver() {
@@ -59,12 +84,13 @@ class BridgeApp : Application() {
         }
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
+                if (!QuietSync.enabled.value) return
                 sendQuiet(readQuietKey())
             }
         }
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+                registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
             } else {
                 registerReceiver(receiver, filter)
             }
@@ -74,6 +100,7 @@ class BridgeApp : Application() {
 
     /** Sends the current DND/ringer state unless it is the one we just applied or sent. */
     private fun sendQuiet(key: String?) {
+        if (!QuietSync.enabled.value) return
         val snapshot = QuietControl.read(this) ?: return
         if (key == null || key == lastSentQuiet) return
         lastSentQuiet = key

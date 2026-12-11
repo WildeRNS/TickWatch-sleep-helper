@@ -28,6 +28,8 @@
     <string name="label_auto_sleep">Auto sleep</string>
     <string name="label_switch_state">On / off</string>
     <string name="label_dnd">Do not disturb while asleep</string>
+    <string name="label_sync_modes">Sync modes with the phone</string>
+    <string name="hint_sync_modes">Mirrors silent mode and DND to the phone and back; off keeps whatever is applied now.</string>
     <string name="label_silent_mode">Vibrate mode by schedule</string>
     <string name="text_motion_pulse">motion: %1$d · pulse: %2$d</string>
     <string name="text_charging">On charger — recording disabled</string>

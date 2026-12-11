@@ -42,6 +42,9 @@ import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.TimePicker
 import androidx.wear.compose.material3.TimePickerType
 import io.github.wilderns.sleepsync.shared.SleepSchedule
+import io.github.wilderns.sleepsync.shared.ble.BridgeMessage
+import io.github.wilderns.sleepsync.shared.ble.QuietSync
+import io.github.wilderns.sleepsync.wear.ble.BleBridgeServer
 import io.github.wilderns.sleepsync.wear.dnd.DndController
 import io.github.wilderns.sleepsync.wear.ha.HomeAssistantPublisher
 import io.github.wilderns.sleepsync.wear.schedule.ChargingState
@@ -83,6 +86,7 @@ fun WearApp() {
     var schedule by remember { mutableStateOf(coordinator.current()) }
     var pickerTarget by remember { mutableStateOf<TimeTarget?>(null) }
     var dndAccess by remember { mutableStateOf(dnd.hasAccess()) }
+    val syncQuiet by QuietSync.enabled.collectAsStateWithLifecycle()
 
     val running by TrackingState.running.collectAsStateWithLifecycle()
     val motion by TrackingState.motionSamples.collectAsStateWithLifecycle()
@@ -318,6 +322,27 @@ fun WearApp() {
                         textAlign = TextAlign.Center,
                     )
                 }
+
+                Text(text = stringResource(R.string.label_sync_modes), style = MaterialTheme.typography.bodySmall)
+                SwitchButton(
+                    checked = syncQuiet,
+                    onCheckedChange = { value ->
+                        QuietSync.store(context, value)
+                        BleBridgeServer.get(context).send(
+                            BridgeMessage.Settings(
+                                syncQuiet = value,
+                                atUtcMs = QuietSync.changedAt(),
+                                origin = BridgeMessage.ORIGIN_WATCH,
+                            ),
+                        )
+                    },
+                    label = { Text(stringResource(R.string.label_switch_state)) },
+                )
+                Text(
+                    text = stringResource(R.string.hint_sync_modes),
+                    style = MaterialTheme.typography.bodySmall,
+                    textAlign = TextAlign.Center,
+                )
 
                 Button(
                     onClick = {

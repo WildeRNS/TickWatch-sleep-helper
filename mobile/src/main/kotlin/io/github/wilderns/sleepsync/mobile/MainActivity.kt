@@ -47,9 +47,13 @@ import io.github.wilderns.sleepsync.shared.ha.HomeAssistantStore
 import io.github.wilderns.sleepsync.mobile.data.LiveStateRepository
 import io.github.wilderns.sleepsync.mobile.ble.BleBridgeService
 import io.github.wilderns.sleepsync.mobile.ha.HomeAssistantPublisher
+import io.github.wilderns.sleepsync.mobile.ui.BridgeCard
 import io.github.wilderns.sleepsync.mobile.ui.HomeAssistantCard
 import io.github.wilderns.sleepsync.mobile.data.SettingsRepository
+import io.github.wilderns.sleepsync.mobile.ble.BleBridgeClient
 import io.github.wilderns.sleepsync.mobile.data.SleepRepository
+import io.github.wilderns.sleepsync.shared.ble.BridgeMessage
+import io.github.wilderns.sleepsync.shared.ble.QuietSync
 import io.github.wilderns.sleepsync.shared.SleepSchedule
 import io.github.wilderns.sleepsync.shared.SleepSession
 import io.github.wilderns.sleepsync.shared.SleepStage
@@ -78,6 +82,8 @@ fun MobileApp() {
     val synced by settings.synced.collectAsStateWithLifecycle()
     val live by LiveStateRepository.get(context).state.collectAsStateWithLifecycle()
     val haSettings by HomeAssistantStore.get(context).settings.collectAsStateWithLifecycle()
+    val bridgeLinked by BleBridgeClient.get(context).linked.collectAsStateWithLifecycle()
+    val syncQuiet by QuietSync.enabled.collectAsStateWithLifecycle()
     val publisher = remember { HomeAssistantPublisher.get(context) }
     LaunchedEffect(Unit) { publisher.start() }
     // Foreground start is allowed here, which is why the bridge is (re)started from the UI as well.
@@ -116,6 +122,22 @@ fun MobileApp() {
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            item {
+                BridgeCard(
+                    linked = bridgeLinked,
+                    syncQuiet = syncQuiet,
+                    onSyncQuietChange = { value ->
+                        QuietSync.store(context, value)
+                        BleBridgeClient.get(context).send(
+                            BridgeMessage.Settings(
+                                syncQuiet = value,
+                                atUtcMs = QuietSync.changedAt(),
+                                origin = BridgeMessage.ORIGIN_PHONE,
+                            ),
+                        )
+                    },
+                )
+            }
             item { LiveStateCard(live) }
             item { LastNightCard(haSettings, lastNight, lastNightLoaded) }
             item { HomeAssistantCard(haSettings) { HomeAssistantStore.get(context).save(it); publisher.republish() } }

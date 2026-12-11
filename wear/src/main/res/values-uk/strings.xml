@@ -28,6 +28,8 @@
     <string name="label_auto_sleep">Автоматичний сон</string>
     <string name="label_switch_state">Увімкнено / вимкнено</string>
     <string name="label_dnd">Не турбувати, коли виявлено сон</string>
+    <string name="label_sync_modes">Синхронізувати режими з телефоном</string>
+    <string name="hint_sync_modes">Повторює беззвучний режим і DND на телефоні й назад; вимкнено — лишається те, що вже застосовано.</string>
     <string name="label_silent_mode">Беззвучний режим за розкладом</string>
     <string name="text_motion_pulse">рух: %1$d · пульс: %2$d</string>
     <string name="text_charging">На зарядці — запис вимкнено</string>

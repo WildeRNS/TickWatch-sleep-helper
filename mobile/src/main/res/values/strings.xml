@@ -35,6 +35,11 @@
     <string name="ha_title">Home Assistant</string>
     <string name="bridge_channel">Watch bridge</string>
     <string name="bridge_title">Connected to the watch</string>
+    <string name="bridge_section">Watch link</string>
+    <string name="bridge_linked">The watch is connected over Bluetooth</string>
+    <string name="bridge_searching">Looking for the watch over Bluetooth</string>
+    <string name="bridge_sync_modes">Sync silent and DND modes</string>
+    <string name="bridge_sync_hint">Changes made on either device are applied to the other. Turning this off leaves the current modes as they are.</string>
     <string name="bridge_text">Sleep data, DND and silent mode travel over Bluetooth</string>
     <string name="last_night_title">Last night (from Home Assistant)</string>
     <string name="last_night_value">Asleep since %1$s, %2$d min</string>

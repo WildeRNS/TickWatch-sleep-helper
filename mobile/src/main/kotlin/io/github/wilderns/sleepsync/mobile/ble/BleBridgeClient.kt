@@ -28,6 +28,7 @@ import io.github.wilderns.sleepsync.shared.ble.BleIds
 import io.github.wilderns.sleepsync.shared.ble.BridgeMessage
 import io.github.wilderns.sleepsync.shared.ble.BridgeOutbox
 import java.util.UUID
+import kotlinx.coroutines.flow.MutableStateFlow
 
 /**
  * The phone half of the BLE bridge: scans for the watch, connects, and exchanges frames.
@@ -60,6 +61,9 @@ class BleBridgeClient private constructor(context: Context) {
     @Volatile
     private var subscribed = false
 
+    /** True while the watch's characteristics are subscribed to; the UI shows it. */
+    val linked = MutableStateFlow(false)
+
     @Volatile
     private var mtu = 23
 
@@ -76,6 +80,10 @@ class BleBridgeClient private constructor(context: Context) {
     fun setListener(listener: ((BridgeMessage) -> Unit)?) {
         this.listener = listener
     }
+
+    /** Called whenever the watch subscribes again, so settings and the current state can be re-sent. */
+    @Volatile
+    var onPeerConnected: (() -> Unit)? = null
 
     /** Begin scanning and connecting; safe to call more than once. */
     fun start() {
@@ -124,7 +132,7 @@ class BleBridgeClient private constructor(context: Context) {
 
     /** Queue a message for the watch and try to send it now. */
     fun send(message: BridgeMessage) {
-        outbox.add(message)
+        outbox.add(message, keep = message is BridgeMessage.Session)
         flush()
     }
 
@@ -213,6 +221,7 @@ class BleBridgeClient private constructor(context: Context) {
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 Log.i(TAG, "Disconnected (status $status)")
                 subscribed = false
+                linked.value = false
                 sent.clear()
                 transmit = null
                 reassembler.reset()
@@ -263,7 +272,11 @@ class BleBridgeClient private constructor(context: Context) {
             if (descriptor.uuid != CCCD) return
             subscribed = status == BluetoothGatt.GATT_SUCCESS
             Log.i(TAG, "Subscribed=$subscribed")
-            if (subscribed) flush()
+            if (subscribed) {
+                linked.value = true
+                onPeerConnected?.invoke()
+                flush()
+            }
         }
 
         override fun onCharacteristicWrite(

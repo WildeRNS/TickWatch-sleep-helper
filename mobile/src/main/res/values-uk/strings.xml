@@ -35,6 +35,11 @@
     <string name="ha_title">Home Assistant</string>
     <string name="bridge_channel">Міст до годинника</string>
     <string name="bridge_title">Підключено до годинника</string>
+    <string name="bridge_section">Зв’язок з годинником</string>
+    <string name="bridge_linked">Годинник підключений по Bluetooth</string>
+    <string name="bridge_searching">Шукаю годинник по Bluetooth</string>
+    <string name="bridge_sync_modes">Синхронізувати беззвучний режим і DND</string>
+    <string name="bridge_sync_hint">Зміни на будь-якому пристрої застосовуються на іншому. Якщо вимкнути, поточні режими лишаться як є.</string>
     <string name="bridge_text">Сон, DND і беззвучний режим ідуть через Bluetooth</string>
     <string name="last_night_title">Остання ніч (з Home Assistant)</string>
     <string name="last_night_value">Сон з %1$s, %2$d хв</string>

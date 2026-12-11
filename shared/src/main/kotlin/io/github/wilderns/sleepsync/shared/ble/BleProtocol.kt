@@ -70,6 +70,15 @@ sealed interface BridgeMessage {
         val origin: String,
     ) : BridgeMessage
 
+    /** Bridge settings, mirrored so the switch reads the same on both devices; [origin] stops an echo. */
+    @Serializable
+    @SerialName("settings")
+    data class Settings(
+        val syncQuiet: Boolean,
+        val atUtcMs: Long = 0L,
+        val origin: String,
+    ) : BridgeMessage
+
     /** Acknowledgement: the receiving side has stored the message, so the sender may drop it. */
     @Serializable
     @SerialName("ack")

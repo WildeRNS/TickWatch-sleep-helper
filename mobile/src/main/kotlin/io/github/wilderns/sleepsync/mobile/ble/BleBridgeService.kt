@@ -21,6 +21,7 @@ import io.github.wilderns.sleepsync.shared.ble.BridgeJson
 import io.github.wilderns.sleepsync.shared.ble.BridgeMessage
 import io.github.wilderns.sleepsync.shared.ble.QuietControl
 import io.github.wilderns.sleepsync.shared.ble.QuietSnapshot
+import io.github.wilderns.sleepsync.shared.ble.QuietSync
 import kotlinx.serialization.json.Json
 
 /**
@@ -42,8 +43,19 @@ class BleBridgeService : Service() {
     override fun onCreate() {
         super.onCreate()
         startForeground(NOTIFICATION_ID, notification())
+        QuietSync.load(this)
         val client = BleBridgeClient.get(this)
         client.setListener(::handle)
+        client.onPeerConnected = {
+            client.send(
+                BridgeMessage.Settings(
+                    syncQuiet = QuietSync.enabled.value,
+                    atUtcMs = QuietSync.changedAt(),
+                    origin = BridgeMessage.ORIGIN_PHONE,
+                ),
+            )
+            sendQuiet()
+        }
         client.start()
         registerQuietReceiver()
         Log.i(TAG, "Bridge service started")
@@ -90,11 +102,22 @@ class BleBridgeService : Service() {
 
             is BridgeMessage.Quiet -> {
                 if (message.origin == BridgeMessage.ORIGIN_WATCH) {
+                    if (!QuietSync.enabled.value) {
+                        Log.i(TAG, "Quiet sync is off, ignoring the watch state")
+                        return
+                    }
                     val target = QuietSnapshot(dnd = message.dnd, ringerMode = message.ringerMode)
                     val changed = QuietControl.apply(this, target)
                     lastSentQuiet = QuietControl.read(this)
                     Log.i(TAG, "Applied the watch quiet state: $target changed=$changed")
                 }
+            }
+
+            is BridgeMessage.Settings -> {
+                if (message.origin == BridgeMessage.ORIGIN_PHONE) return
+                val applied = QuietSync.applyRemote(this, message.syncQuiet, message.atUtcMs)
+                lastSentQuiet = null
+                Log.i(TAG, "Watch set quiet sync to ${message.syncQuiet} applied=$applied")
             }
 
             is BridgeMessage.Ack -> Unit
@@ -109,28 +132,34 @@ class BleBridgeService : Service() {
         }
         val broadcastReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
-                val snapshot = QuietControl.read(context) ?: return
-                if (snapshot.sameAs(lastSentQuiet)) return
-                lastSentQuiet = snapshot
-                BleBridgeClient.get(context).send(
-                    BridgeMessage.Quiet(
-                        dnd = snapshot.dnd,
-                        ringerMode = snapshot.ringerMode,
-                        atUtcMs = System.currentTimeMillis(),
-                        origin = BridgeMessage.ORIGIN_PHONE,
-                    ),
-                )
-                Log.i(TAG, "Sent the phone quiet state: $snapshot")
+                sendQuiet()
             }
         }
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                registerReceiver(broadcastReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+                registerReceiver(broadcastReceiver, filter, Context.RECEIVER_EXPORTED)
             } else {
                 registerReceiver(broadcastReceiver, filter)
             }
             receiver = broadcastReceiver
         }.onFailure { Log.w(TAG, "Cannot watch the quiet state", it) }
+    }
+
+    /** Sends the current DND/ringer state unless sync is off or it is the state we just applied. */
+    private fun sendQuiet() {
+        if (!QuietSync.enabled.value) return
+        val snapshot = QuietControl.read(this) ?: return
+        if (snapshot.sameAs(lastSentQuiet)) return
+        lastSentQuiet = snapshot
+        BleBridgeClient.get(this).send(
+            BridgeMessage.Quiet(
+                dnd = snapshot.dnd,
+                ringerMode = snapshot.ringerMode,
+                atUtcMs = System.currentTimeMillis(),
+                origin = BridgeMessage.ORIGIN_PHONE,
+            ),
+        )
+        Log.i(TAG, "Sent the phone quiet state: $snapshot")
     }
 
     private fun notification(): Notification {

@@ -10,12 +10,15 @@ import android.bluetooth.BluetoothGattServer
 import android.bluetooth.BluetoothGattServerCallback
 import android.bluetooth.BluetoothGattService
 import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
 import android.bluetooth.le.AdvertiseCallback
 import android.bluetooth.le.AdvertiseData
 import android.bluetooth.le.AdvertiseSettings
 import android.bluetooth.le.BluetoothLeAdvertiser
 import android.content.Context
 import android.content.pm.PackageManager
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelUuid
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -50,6 +53,10 @@ class BleBridgeServer private constructor(context: Context) {
 
     @Volatile
     private var central: BluetoothDevice? = null
+
+    /** Whether the advertiser is up right now, so the watchdog does not start it twice. */
+    @Volatile
+    private var advertising = false
 
     @Volatile
     private var mtu = 23
@@ -115,12 +122,13 @@ class BleBridgeServer private constructor(context: Context) {
 
         advertiser = adapter.bluetoothLeAdvertiser
         startAdvertising()
+        watchdogHandler.postDelayed(watchdog, WATCHDOG_MS)
         Log.i(TAG, "Bridge started, ${outbox.pendingCount()} message(s) waiting")
     }
 
     /** Queue a message and try to deliver it right away. */
     fun send(message: BridgeMessage) {
-        outbox.add(message)
+        outbox.add(message, keep = message is BridgeMessage.Session)
         flush()
     }
 
@@ -150,6 +158,8 @@ class BleBridgeServer private constructor(context: Context) {
     }
 
     fun stop() {
+        watchdogHandler.removeCallbacks(watchdog)
+        advertising = false
         runCatching { advertiser?.stopAdvertising(advertiseCallback) }
         runCatching { gattServer?.close() }
         gattServer = null
@@ -157,10 +167,38 @@ class BleBridgeServer private constructor(context: Context) {
         central = null
     }
 
+    /**
+     * A central can drop before the connection is complete — the phone aborts a GATT connect (status 133
+     * or 147) and this side never gets a callback, so the advertiser stays off and the bridge is dead
+     * until the app restarts. Every [WATCHDOG_MS] the real connection list is checked, and a link that
+     * exists only in memory is forgotten.
+     */
+    private val watchdog = object : Runnable {
+        @SuppressLint("MissingPermission")
+        override fun run() {
+            runCatching {
+                val manager = appContext.getSystemService(BluetoothManager::class.java)
+                val live = manager?.getConnectedDevices(BluetoothProfile.GATT_SERVER)?.any {
+                    it.address == central?.address
+                } ?: false
+                if (central != null && !live) {
+                    Log.w(TAG, "The phone is gone without a disconnect callback, advertising again")
+                    central = null
+                    sent.clear()
+                    reassembler.reset()
+                }
+                startAdvertising()
+            }.onFailure { Log.w(TAG, "Bridge watchdog failed", it) }
+            watchdogHandler.postDelayed(this, WATCHDOG_MS)
+        }
+    }
+
+    private val watchdogHandler = Handler(Looper.getMainLooper())
+
     /** Starts advertising unless the phone is already connected; safe to call more than once. */
     @SuppressLint("MissingPermission")
     private fun startAdvertising() {
-        if (central != null) return
+        if (central != null || advertising) return
         runCatching {
             advertiser?.startAdvertising(
                 AdvertiseSettings.Builder()
@@ -179,10 +217,12 @@ class BleBridgeServer private constructor(context: Context) {
 
     private val advertiseCallback = object : AdvertiseCallback() {
         override fun onStartSuccess(settingsInEffect: AdvertiseSettings) {
+            advertising = true
             Log.i(TAG, "Advertising as bridge peripheral")
         }
 
         override fun onStartFailure(errorCode: Int) {
+            advertising = false
             Log.w(TAG, "Advertising failed: $errorCode")
         }
     }
@@ -196,6 +236,7 @@ class BleBridgeServer private constructor(context: Context) {
                 sent.clear()
                 // Advertising costs power for nothing while the link is up, and the default 30-50 ms
                 // connection interval is far more than a handful of frames every 15 minutes needs.
+                advertising = false
                 runCatching { advertiser?.stopAdvertising(advertiseCallback) }
                 // Connection parameters belong to the central: BluetoothGattServer has no
                 // requestConnectionPriority, the phone asks for the low-power interval on connect.
@@ -286,6 +327,7 @@ class BleBridgeServer private constructor(context: Context) {
 
     companion object {
         const val TAG = "BleBridge"
+        const val WATCHDOG_MS = 60_000L
         const val PREFS = "bridge_outbox"
         val CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
