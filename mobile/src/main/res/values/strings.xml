@@ -37,10 +37,14 @@
     <string name="ha_url">Address</string>
     <string name="ha_token">Long-lived token</string>
     <string name="ha_entities">Helpers</string>
-    <string name="ha_entity_sleep">Sleep switch (input_boolean)</string>
+    <string name="ha_mode_helpers">Helpers (input_boolean)</string>
+    <string name="ha_mode_hint">Off: a single binary_sensor through the states API, nothing to set up in Home Assistant. On: three helpers, they need input_boolean, input_datetime and input_number in configuration.yaml.</string>
+    <string name="ha_entity_sleep">Sleep sensor (binary_sensor)</string>
+    <string name="ha_entity_boolean">Sleep switch (input_boolean)</string>
+    <string name="ha_entity_state">Sleep sensor (binary_sensor)</string>
     <string name="ha_entity_since">Fell asleep at (input_datetime)</string>
     <string name="ha_entity_minutes">Minutes asleep (input_number)</string>
     <string name="ha_test">Check connection</string>
     <string name="ha_save">Save</string>
-    <string name="ha_hint">The helpers live in Home Assistant; the app only writes to them.</string>
+    <string name="ha_hint">The app only writes; nothing is created in Home Assistant from here.</string>
 </resources>

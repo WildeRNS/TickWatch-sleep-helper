@@ -21,6 +21,7 @@ import io.github.wilderens.sleepsync.wear.MainActivity
 import io.github.wilderens.sleepsync.wear.R
 import io.github.wilderens.sleepsync.wear.TrackingState
 import io.github.wilderens.sleepsync.wear.dnd.DndController
+import io.github.wilderens.sleepsync.wear.ha.HomeAssistantPublisher
 import io.github.wilderens.sleepsync.wear.schedule.ChargingState
 import io.github.wilderens.sleepsync.wear.schedule.ScheduleReceiver
 import io.github.wilderens.sleepsync.wear.schedule.SleepScheduleStore
@@ -93,6 +94,8 @@ class SleepTrackingService : LifecycleService() {
                 "epochs=${activeDetector?.epochCount()}",
         )
         applyDetectedState()
+        // Keeps the Home Assistant minute counter fresh without publishing on every heartbeat.
+        if (TrackingState.running.value) publishDetectedState()
         syncDndWithDetection()
         reassertDndIfOverridden()
         if (ChargingState.isCharging(this)) {
@@ -278,6 +281,8 @@ class SleepTrackingService : LifecycleService() {
         TrackingState.startedAtMs.value = sessionStartedAt
         lastLiveStateKey = null
         publishLiveState()
+        // Tell Home Assistant the night began: state off until the detector confirms sleep.
+        publishHa(false, null, 0)
         lastHeartbeatMs = 0L
         lastHeartWindowMs = 0L
         dndReasserts = 0
@@ -318,12 +323,32 @@ class SleepTrackingService : LifecycleService() {
         )
         trace("detected asleep=$lastAsleep")
         publishLiveState()
+        publishDetectedState()
 
         if (wasAsleep && !lastAsleep) {
             StopState(this).markManualStop()
             trace("auto start suppressed: sleep finished")
             stopTracking(reason = getString(R.string.status_sleep_finished))
         }
+    }
+
+    /**
+     * Publishes the current sleep state to Home Assistant.
+     *
+     * Goes out from the watch itself: with no Wear OS companion on the phone there is no Data Layer
+     * node, so the phone never learns about the night anyway.
+     */
+    private fun publishHa(asleep: Boolean, sinceUtcMs: Long?, minutes: Int) {
+        HomeAssistantPublisher.get(this).publish(asleep, sinceUtcMs, minutes)
+    }
+
+    /** Mirrors the detector's verdict into [publishHa]. */
+    private fun publishDetectedState() {
+        val activeDetector = detector
+        val asleep = activeDetector?.asleep == true || lastAsleep
+        val since = if (asleep) activeDetector?.asleepSinceMs else null
+        val minutes = if (asleep && since != null) ((System.currentTimeMillis() - since) / 60_000L).toInt() else 0
+        publishHa(asleep, since, minutes)
     }
 
     /** Sends the live state to the phone, but only when it actually differs from the last one. */
@@ -396,9 +421,13 @@ class SleepTrackingService : LifecycleService() {
         TrackingState.running.value = false
         TrackingState.startedAtMs.value = null
         // Clear the detector first: the live state must not claim "asleep" for a finished session.
+        val finishedAsleep = lastAsleep
+        val finishedSince = if (finishedAsleep) detector?.asleepSinceMs else null
+        val finishedMinutes = if (finishedSince != null) ((System.currentTimeMillis() - finishedSince) / 60_000L).toInt() else 0
         detector = null
         lastAsleep = false
         publishLiveState()
+        publishHa(false, null, finishedMinutes)
         if (activeDetector != null && wasRunning) {
             val startedAt = sessionStartedAt
             workScope.launch {

@@ -27,4 +27,7 @@ object TrackingState {
 
     /** Live verdict of the sleep detector, mirrored for the UI. */
     val asleep = MutableStateFlow(false)
+
+    /** Last Home Assistant publish, shown on the watch so a silent failure is still visible. */
+    val haStatus = MutableStateFlow<String?>(null)
 }

@@ -39,7 +39,7 @@ import androidx.compose.ui.unit.dp
 import java.text.SimpleDateFormat
 import java.util.Locale
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import io.github.wilderens.sleepsync.mobile.data.HomeAssistantStore
+import io.github.wilderens.sleepsync.shared.ha.HomeAssistantStore
 import io.github.wilderens.sleepsync.mobile.data.LiveStateRepository
 import io.github.wilderens.sleepsync.mobile.ha.HomeAssistantPublisher
 import io.github.wilderens.sleepsync.mobile.ui.HomeAssistantCard

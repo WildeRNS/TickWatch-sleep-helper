@@ -1,4 +1,4 @@
-package io.github.wilderens.sleepsync.mobile.data
+package io.github.wilderens.sleepsync.shared.ha
 
 import android.content.Context
 import android.util.Log
@@ -7,19 +7,34 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Where and how the phone reports sleep to Home Assistant.
+ * Where and how sleep is reported to Home Assistant.
  *
- * The app writes to existing helpers instead of pushing a bare state through the states API, because
- * a state set that way lives only in memory: Home Assistant forgets it on restart and the entity is
- * missing from the registry. Helpers are real entities, so they survive a restart; the template
- * binary_sensor built on top of them is what automations should use.
+ * [PublishMode.STATE] writes one `binary_sensor` through the states API: it needs no Home Assistant
+ * configuration at all, carries the state and its attributes and is recorded in history, but it is
+ * not a registry entity, so a Home Assistant restart drops it until the next publish recreates it.
+ *
+ * [PublishMode.HELPERS] writes `input_boolean` + `input_datetime` + `input_number`: those survive a
+ * restart, but they exist only when the matching key is present in `configuration.yaml` — Home
+ * Assistant 2026.x has no API to create them, the helpers screen writes them into that file.
  */
+enum class PublishMode {
+    /** One `binary_sensor` written through the states API: no Home Assistant configuration needed. */
+    STATE,
+
+    /** `input_boolean` + `input_datetime` + `input_number`, which requires those helpers to exist. */
+    HELPERS,
+}
+
 data class HomeAssistantSettings(
     val enabled: Boolean = false,
+    val mode: PublishMode = PublishMode.STATE,
     val baseUrl: String = "http://homeassistant.local:8123",
     /** Long-lived access token of an admin user; never logged, never shown unmasked. */
     val token: String = "",
-    val sleepEntity: String = "input_boolean.watch_sleep",
+    /** Entity written in [PublishMode.STATE] mode. */
+    val sleepEntity: String = "binary_sensor.watch_sleep",
+    /** Boolean written in [PublishMode.HELPERS] mode. */
+    val booleanEntity: String = "input_boolean.watch_sleep",
     val sinceEntity: String = "input_datetime.watch_sleep_since",
     val minutesEntity: String = "input_number.watch_sleep_minutes",
 ) {
@@ -36,9 +51,12 @@ class HomeAssistantStore private constructor(context: Context) {
 
     private fun load() = HomeAssistantSettings(
         enabled = prefs.getBoolean(KEY_ENABLED, false),
+        mode = runCatching { PublishMode.valueOf(prefs.getString(KEY_MODE, null) ?: PublishMode.STATE.name) }
+            .getOrDefault(PublishMode.STATE),
         baseUrl = prefs.getString(KEY_BASE_URL, null) ?: HomeAssistantSettings().baseUrl,
         token = prefs.getString(KEY_TOKEN, null).orEmpty(),
         sleepEntity = prefs.getString(KEY_SLEEP_ENTITY, null) ?: HomeAssistantSettings().sleepEntity,
+        booleanEntity = prefs.getString(KEY_BOOLEAN_ENTITY, null) ?: HomeAssistantSettings().booleanEntity,
         sinceEntity = prefs.getString(KEY_SINCE_ENTITY, null) ?: HomeAssistantSettings().sinceEntity,
         minutesEntity = prefs.getString(KEY_MINUTES_ENTITY, null) ?: HomeAssistantSettings().minutesEntity,
     )
@@ -47,9 +65,11 @@ class HomeAssistantStore private constructor(context: Context) {
         _settings.value = settings
         prefs.edit()
             .putBoolean(KEY_ENABLED, settings.enabled)
+            .putString(KEY_MODE, settings.mode.name)
             .putString(KEY_BASE_URL, settings.baseUrl)
             .putString(KEY_TOKEN, settings.token)
             .putString(KEY_SLEEP_ENTITY, settings.sleepEntity)
+            .putString(KEY_BOOLEAN_ENTITY, settings.booleanEntity)
             .putString(KEY_SINCE_ENTITY, settings.sinceEntity)
             .putString(KEY_MINUTES_ENTITY, settings.minutesEntity)
             .apply()
@@ -73,9 +93,11 @@ class HomeAssistantStore private constructor(context: Context) {
 
         private const val PREFS = "home_assistant"
         private const val KEY_ENABLED = "enabled"
+        private const val KEY_MODE = "mode"
         private const val KEY_BASE_URL = "base_url"
         private const val KEY_TOKEN = "token"
         private const val KEY_SLEEP_ENTITY = "sleep_entity"
+        private const val KEY_BOOLEAN_ENTITY = "boolean_entity"
         private const val KEY_SINCE_ENTITY = "since_entity"
         private const val KEY_MINUTES_ENTITY = "minutes_entity"
         private const val KEY_PENDING = "pending"

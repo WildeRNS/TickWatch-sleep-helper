@@ -1,7 +1,6 @@
-package io.github.wilderens.sleepsync.mobile.ha
+package io.github.wilderens.sleepsync.shared.ha
 
 import android.util.Log
-import io.github.wilderens.sleepsync.mobile.data.HomeAssistantSettings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -18,10 +17,10 @@ import java.util.Locale
  * Minimal Home Assistant REST client — no third-party HTTP stack, the app talks plain JSON over
  * [HttpURLConnection].
  *
- * Sleep is published as three helper writes and not as a single states call: `input_boolean` carries
- * the boolean, `input_datetime` the moment of falling asleep and `input_number` the minutes slept, so
- * a template binary_sensor on the Home Assistant side can expose both the state and its attributes
- * and survive a Home Assistant restart.
+ * Two ways of reporting one night, see [PublishMode]: a single `binary_sensor` written through the
+ * states API (no Home Assistant configuration, state plus attributes, recreated on every publish) or
+ * three helper writes (`input_boolean`, `input_datetime`, `input_number`) that need those helpers to
+ * exist but survive a Home Assistant restart and can be read by a template sensor.
  */
 class HomeAssistantClient(private val settings: HomeAssistantSettings) {
 
@@ -51,42 +50,72 @@ class HomeAssistantClient(private val settings: HomeAssistantSettings) {
      */
     suspend fun publish(asleep: Boolean, sinceUtcMs: Long?, minutes: Int): Result = withContext(Dispatchers.IO) {
         try {
-            // A service call for an entity that does not exist still answers 200 with an empty
-            // change list, so the helpers are checked explicitly — otherwise a typo in an entity id
-            // would look like a successful publish forever.
-            val current = entityState(settings.sleepEntity)
-                ?: return@withContext Result.Failure("${settings.sleepEntity} does not exist in Home Assistant")
-
-            val booleanCall = callService(
-                "input_boolean",
-                if (asleep) "turn_on" else "turn_off",
-                "\"entity_id\":\"${settings.sleepEntity}\"",
-            )
-            if (booleanCall !is HttpResult.Ok) {
-                return@withContext Result.Failure(booleanCall.describe())
-            }
-            if (asleep && sinceUtcMs != null) {
-                callService(
-                    "input_datetime",
-                    "set_datetime",
-                    "\"entity_id\":\"${settings.sinceEntity}\",\"datetime\":\"${stamp(sinceUtcMs)}\"",
-                )
-            }
-            callService(
-                "input_number",
-                "set_value",
-                "\"entity_id\":\"${settings.minutesEntity}\",\"value\":$minutes",
-            )
-
-            val expected = if (asleep) "on" else "off"
-            val updated = entityState(settings.sleepEntity)
-            if (updated != expected) {
-                Result.Failure("${settings.sleepEntity} stayed $current, expected $expected")
-            } else {
-                Result.Success
+            return@withContext when (settings.mode) {
+                PublishMode.STATE -> publishState(asleep, sinceUtcMs, minutes)
+                PublishMode.HELPERS -> publishHelpers(asleep, sinceUtcMs, minutes)
             }
         } catch (e: IOException) {
             Result.Failure(e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    /** Write the state of one binary_sensor; no helpers, no Home Assistant configuration needed. */
+    private fun publishState(asleep: Boolean, sinceUtcMs: Long?, minutes: Int): Result {
+        val entity = settings.sleepEntity
+        val expected = if (asleep) "on" else "off"
+        val attributes = buildString {
+            append("\"friendly_name\":\"Watch sleep\"")
+            append(",\"device_class\":\"occupancy\"")
+            append(",\"source\":\"TicWatch sleep helper\"")
+            append(",\"asleep_minutes\":").append(minutes)
+            if (sinceUtcMs != null) append(",\"asleep_since\":\"").append(stampIso(sinceUtcMs)).append('"')
+            append(",\"updated_at\":\"").append(stampIso(System.currentTimeMillis())).append('"')
+        }
+        val posted = postJson("/api/states/$entity", "{\"state\":\"$expected\",\"attributes\":{$attributes}}")
+        if (posted !is HttpResult.Ok) return Result.Failure(posted.describe())
+
+        val updated = entityState(entity)
+        return if (updated == expected) {
+            Result.Success
+        } else {
+            Result.Failure("$entity reported $updated, expected $expected")
+        }
+    }
+
+    /** Write the three helpers; the caller must have created them first. */
+    private fun publishHelpers(asleep: Boolean, sinceUtcMs: Long?, minutes: Int): Result {
+        // A service call for an entity that does not exist still answers 200 with an empty change
+        // list, so the boolean is checked explicitly — otherwise a typo in an entity id would look
+        // like a successful publish forever.
+        val current = entityState(settings.booleanEntity)
+            ?: return Result.Failure("${settings.booleanEntity} does not exist in Home Assistant")
+
+        val booleanCall = callService(
+            "input_boolean",
+            if (asleep) "turn_on" else "turn_off",
+            "\"entity_id\":\"${settings.booleanEntity}\"",
+        )
+        if (booleanCall !is HttpResult.Ok) return Result.Failure(booleanCall.describe())
+
+        if (asleep && sinceUtcMs != null) {
+            callService(
+                "input_datetime",
+                "set_datetime",
+                "\"entity_id\":\"${settings.sinceEntity}\",\"datetime\":\"${stamp(sinceUtcMs)}\"",
+            )
+        }
+        callService(
+            "input_number",
+            "set_value",
+            "\"entity_id\":\"${settings.minutesEntity}\",\"value\":$minutes",
+        )
+
+        val expected = if (asleep) "on" else "off"
+        val updated = entityState(settings.booleanEntity)
+        return if (updated == expected) {
+            Result.Success
+        } else {
+            Result.Failure("${settings.booleanEntity} stayed $current, expected $expected")
         }
     }
 
@@ -118,9 +147,16 @@ class HomeAssistantClient(private val settings: HomeAssistantSettings) {
     }
 
     private fun callService(domain: String, service: String, body: String): HttpResult {
-        val connection = open("/api/services/$domain/$service")
+        val result = postJson("/api/services/$domain/$service", "{$body}")
+        if (result is HttpResult.Error) Log.w(TAG, "HA $domain.$service answered ${result.code}")
+        return result
+    }
+
+    /** POST a JSON body and report the HTTP outcome; the body is never logged (it may hold no tokens, but keep it short anyway). */
+    private fun postJson(path: String, body: String): HttpResult {
+        val connection = open(path)
         return try {
-            val payload = "{$body}".toByteArray()
+            val payload = body.toByteArray()
             connection.requestMethod = "POST"
             connection.doOutput = true
             connection.setRequestProperty("Content-Type", "application/json")
@@ -131,11 +167,11 @@ class HomeAssistantClient(private val settings: HomeAssistantSettings) {
                 HttpResult.Ok
             } else {
                 val text = connection.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
-                Log.w(TAG, "HA $domain.$service answered $code: ${text.take(200)}")
+                Log.w(TAG, "HA $path answered $code: ${text.take(200)}")
                 HttpResult.Error(code, text)
             }
         } catch (e: IOException) {
-            Log.w(TAG, "HA $domain.$service failed", e)
+            Log.w(TAG, "HA $path failed", e)
             HttpResult.Failed(e.message ?: e.javaClass.simpleName)
         } finally {
             connection.disconnect()
@@ -154,6 +190,10 @@ class HomeAssistantClient(private val settings: HomeAssistantSettings) {
     /** Home Assistant accepts a local timestamp here; the watch and the phone share a time zone. */
     private fun stamp(utcMs: Long): String =
         SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(utcMs))
+
+    /** ISO 8601 with the local offset, the form Home Assistant shows for a `since` attribute. */
+    private fun stampIso(utcMs: Long): String =
+        SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.US).format(Date(utcMs))
 
     private companion object {
         const val TAG = "HomeAssistant"

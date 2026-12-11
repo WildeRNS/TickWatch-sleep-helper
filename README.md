@@ -126,34 +126,60 @@ Sessions shorter than 10 minutes are not stored (protection against accidental t
 
 ## Home Assistant
 
-The phone mirrors the live sleep state into Home Assistant over the REST API, so automations can
-react to a real "asleep" signal instead of a time window. It writes to **helpers**, not to a bare
-`/api/states` entity: a state pushed that way lives only in Home Assistant's memory, disappears on
-the next restart and never shows up in the entity registry. Helpers are real entities, so a template
-binary sensor built on them can carry attributes and survive a restart.
+The **watch** publishes sleep straight to Home Assistant over the REST API. No Wear OS companion on the
+phone is involved, so automations work even when the phone has no Wear OS app at all.
 
-Settings live on the phone (`Home Assistant` card): address (use `https://…` when the instance is
-published), a long-lived access token of an admin user, and the three entity ids. The token is kept in
-the app's private preferences, is masked in the UI and never logged. `Check connection` calls
-`GET /api/`, which separates a wrong token from a network problem.
+Two publish modes, switched in the `Home Assistant` card on the watch or the phone:
 
-The app writes on every start, stop and asleep/awake transition, and re-writes the minute counter
-every quarter of an hour while asleep:
-
-| Call | Body | Meaning |
+| Mode | What is written | Needs in Home Assistant |
 | --- | --- | --- |
-| `input_boolean/turn_on` / `turn_off` | `entity_id` | sleeping now |
-| `input_datetime/set_datetime` | `entity_id`, `datetime` | when the sleep started |
-| `input_number/set_value` | `entity_id`, `value` | minutes slept in this session |
+| `Helpers` | `input_boolean`, `input_datetime`, `input_number` | the three helpers below must exist |
+| `State` | one `binary_sensor` through `POST /api/states` | nothing at all |
 
-Expected helpers: `input_boolean.watch_sleep`, `input_datetime.watch_sleep_since`,
-`input_number.watch_sleep_minutes`. A service call for a missing entity answers `200` with an empty
-change list, so the app re-reads the boolean after writing and reports "entity does not exist"
-instead of pretending success.
+Helpers are registry entities: they survive a Home Assistant restart and can back a template sensor.
+A `states` push lives in memory only — it is recreated by the next publish, and the app republishes at
+most every 15 minutes while asleep, but a restart drops it until then. `State` mode exists because it
+needs zero Home Assistant configuration; `Helpers` mode is what a long-lived setup should use.
 
-Attributes (`since`, duration) belong to a template binary sensor on the Home Assistant side, because
-`input_boolean` itself cannot hold them; creating the helpers and the template is Home Assistant
-configuration, not app configuration.
+Helpers used here: `input_boolean.watch_sleep` (sleeping now), `input_datetime.watch_sleep_since`
+(when this sleep started), `input_number.watch_sleep_minutes` (minutes slept). Home Assistant 2026.12
+cannot create them from its own REST/WebSocket API (the `input_*` integrations report
+`config_flow: None`, so `POST /api/config/config_entries/flow` answers `404 Invalid handler specified`);
+they were created out of band with the `hass` profile's `ha_config_set_helper`, which writes the storage
+collection directly — no YAML edit and no restart. A template sensor in `packages/watch_sleep.yaml`
+exposes all three as one entity for automations:
+
+```yaml
+template:
+  - binary_sensor:
+      - name: "Watch sleep"
+        unique_id: watch_sleep_sensor
+        device_class: occupancy
+        icon: mdi:sleep
+        state: "{{ is_state('input_boolean.watch_sleep', 'on') }}"
+        attributes:
+          since: "{{ states('input_datetime.watch_sleep_since') }}"
+          asleep_minutes: "{{ states('input_number.watch_sleep_minutes') | int(0) }}"
+```
+
+Settings live on the watch (and on the phone, same card): address, a long-lived access token of an
+admin user, the entity ids and the mode switch. The token is kept in private preferences, masked in the
+UI and never logged. `Check connection` calls `GET /api/`, which separates a wrong token from a network
+problem.
+
+Wear OS drops Wi-Fi while the screen is off, so every publish first asks for a Wi-Fi network
+(`ConnectivityManager.requestNetwork`) and waits up to 25 s for one; without that the request would sit
+until the watch felt like waking the radio. What the app cannot do is turn the Wi-Fi **toggle** back
+on — Android forbids apps from enabling the radio — so with Wi-Fi switched off in quick settings,
+publishing fails and the state stays in the pending slot until the next attempt.
+
+Verified live on the watch (`watch.local:5555`, TicWatch Pro 5) against `http://homeassistant.local:8123`:
+
+| Step | Log line | Home Assistant state |
+| --- | --- | --- |
+| asleep=true | `Published: asleep=true minutes=0` | `input_boolean.watch_sleep` `on`, template `on` |
+| asleep=true, 42 min, since 08:35 | `Published: asleep=true minutes=42` | `input_datetime` `2026-12-11 08:35:31`, `input_number` `42.0`, attributes `since`/`asleep_minutes` on the sensor |
+| asleep=false | `Published: asleep=false minutes=0` | boolean `off`, template `off` |
 
 Two device-side traps found while wiring this up on a LineageOS phone:
 

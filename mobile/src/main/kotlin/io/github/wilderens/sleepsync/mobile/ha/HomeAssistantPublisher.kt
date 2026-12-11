@@ -2,8 +2,9 @@ package io.github.wilderens.sleepsync.mobile.ha
 
 import android.content.Context
 import android.util.Log
-import io.github.wilderens.sleepsync.mobile.data.HomeAssistantSettings
-import io.github.wilderens.sleepsync.mobile.data.HomeAssistantStore
+import io.github.wilderens.sleepsync.shared.ha.HomeAssistantClient
+import io.github.wilderens.sleepsync.shared.ha.HomeAssistantSettings
+import io.github.wilderens.sleepsync.shared.ha.HomeAssistantStore
 import io.github.wilderens.sleepsync.mobile.data.LiveStateRepository
 import io.github.wilderens.sleepsync.shared.LiveSleepState
 import kotlinx.coroutines.CoroutineScope

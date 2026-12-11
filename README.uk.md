@@ -127,32 +127,60 @@
 
 ## Home Assistant
 
-Телефон дублює живий стан сну в Home Assistant через REST API, тож автоматизації можуть реагувати на
-справжній сигнал «спить», а не на часове вікно. Запис іде в **хелпери**, а не в голий `/api/states`:
-стан, виставлений так, живе лише в пам'яті Home Assistant, зникає після перезапуску і не потрапляє до
-registry. Хелпери — справжні сутності, тому template binary sensor на них може нести атрибути й
-пережити перезапуск.
+Стан сну публікує **годинник** — напряму в Home Assistant через REST API. Wear OS-компаньйон на телефоні
+в цьому шляху не бере участі, тож автоматизації працюють навіть коли на телефоні немає Wear OS-застосунку.
 
-Налаштування — у картці `Home Assistant` на телефоні: адреса (для опублікованого інстансу — `https://`),
-довгостроковий токен адміністратора і три entity id. Токен зберігається у приватних преференсах
-застосунку, у UI маскований і ніколи не пише в лог. `Перевірити з’єднання` викликає `GET /api/`, що
-відрізняє неправильний токен від проблеми з мережею.
+Два режими публікації, перемикаються в картці `Home Assistant` на годиннику або телефоні:
 
-Застосунок пише на кожен старт, зупинку й перехід «спить/не спить», а лічильник хвилин оновлює раз на
-15 хвилин сну:
-
-| Виклик | Тіло | Значення |
+| Режим | Що пише | Що потрібно в Home Assistant |
 | --- | --- | --- |
-| `input_boolean/turn_on` / `turn_off` | `entity_id` | зараз спить |
-| `input_datetime/set_datetime` | `entity_id`, `datetime` | коли почався сон |
-| `input_number/set_value` | `entity_id`, `value` | хвилин сну в цій сесії |
+| `Хелпери` | `input_boolean`, `input_datetime`, `input_number` | мають існувати три хелпери нижче |
+| `Стан` | один `binary_sensor` через `POST /api/states` | нічого |
 
-Очікувані хелпери: `input_boolean.watch_sleep`, `input_datetime.watch_sleep_since`,
-`input_number.watch_sleep_minutes`. Виклик сервісу для неіснуючої сутності відповідає `200` з порожнім
-списком змін, тому застосунок перечитує boolean після запису і каже «entity не існує», а не вдає успіх.
+Хелпери — це сутності реєстру: вони переживають перезапуск Home Assistant і на них можна навісити
+template-сенсор. Стан, виставлений через `states`, живе лише в пам'яті — його відновить наступна
+публікація (застосунок переписує стан щонайменше раз на 15 хвилин під час сну), але до неї після
+рестарту сутності немає. Режим `Стан` існує тому, що не потребує жодного налаштування в Home Assistant;
+для довготривалого налаштування правильний режим — `Хелпери`.
 
-Атрибути (`since`, тривалість) — це вже template binary sensor на боці Home Assistant, бо `input_boolean`
-їх не тримає; створення хелперів і шаблону — конфігурація Home Assistant, а не застосунку.
+Хелпери тут такі: `input_boolean.watch_sleep` (спить зараз), `input_datetime.watch_sleep_since` (коли
+почався цей сон), `input_number.watch_sleep_minutes` (скільки хвилин). Home Assistant 2026.12 не вміє
+створювати їх через власний REST/WebSocket API (інтеграції `input_*` мають `config_flow: None`, тож
+`POST /api/config/config_entries/flow` відповідає `404 Invalid handler specified`); їх створив профіль
+`hass` інструментом `ha_config_set_helper`, який пише storage-колекцію напряму — без правки YAML і без
+рестарту. Шаблонний сенсор у `packages/watch_sleep.yaml` показує всі три як одну сутність:
+
+```yaml
+template:
+  - binary_sensor:
+      - name: "Watch sleep"
+        unique_id: watch_sleep_sensor
+        device_class: occupancy
+        icon: mdi:sleep
+        state: "{{ is_state('input_boolean.watch_sleep', 'on') }}"
+        attributes:
+          since: "{{ states('input_datetime.watch_sleep_since') }}"
+          asleep_minutes: "{{ states('input_number.watch_sleep_minutes') | int(0) }}"
+```
+
+Налаштування — на годиннику (і на телефоні, та сама картка): адреса, long-lived токен адміністратора,
+id сутностей і перемикач режиму. Токен зберігається в приватних prefs, маскується в UI і ніколи не
+потрапляє в лог. `Перевірити з'єднання` викликає `GET /api/`, що відрізняє неправильний токен від
+проблеми з мережею.
+
+Wear OS гасить Wi-Fi коли екран вимкнений, тому кожна публікація спершу просить Wi-Fi-мережу
+(`ConnectivityManager.requestNetwork`) і чекає на неї до 25 с; без цього запит чекав би, поки
+годинник сам прокинеться. Чого застосунок зробити не може — увімкнути сам **перемикач** Wi-Fi: Android
+забороняє застосункам вмикати радіо. Тобто з вимкненим у швидких налаштуваннях Wi-Fi публікація не
+пройде, а стан лежатиме в pending до наступної спроби.
+
+Перевірено наживо на годиннику (`watch.local:5555`, TicWatch Pro 5) проти `http://homeassistant.local:8123`:
+
+| Крок | Рядок логу | Стан у Home Assistant |
+| --- | --- | --- |
+| asleep=true | `Published: asleep=true minutes=0` | `input_boolean.watch_sleep` `on`, шаблон `on` |
+| asleep=true, 42 хв, since 08:35 | `Published: asleep=true minutes=42` | `input_datetime` `2026-12-11 08:35:31`, `input_number` `42.0`, атрибути `since`/`asleep_minutes` на сенсорі |
+| asleep=false | `Published: asleep=false minutes=0` | перемикач `off`, шаблон `off` |
 
 Дві пастки на боці пристрою, знайдені під час підключення на телефоні з LineageOS:
 

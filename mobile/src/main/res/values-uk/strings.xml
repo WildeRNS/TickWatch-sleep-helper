@@ -37,10 +37,14 @@
     <string name="ha_url">Адреса</string>
     <string name="ha_token">Довгостроковий токен</string>
     <string name="ha_entities">Хелпери</string>
-    <string name="ha_entity_sleep">Перемикач сну (input_boolean)</string>
+    <string name="ha_mode_helpers">Хелпери (input_boolean)</string>
+    <string name="ha_mode_hint">Вимкнено: один binary_sensor через states API, у Home Assistant нічого налаштовувати не треба. Увімкнено: три хелпери, потрібні input_boolean, input_datetime і input_number у configuration.yaml.</string>
+    <string name="ha_entity_sleep">Сенсор сну (binary_sensor)</string>
+    <string name="ha_entity_boolean">Перемикач сну (input_boolean)</string>
+    <string name="ha_entity_state">Сенсор сну (binary_sensor)</string>
     <string name="ha_entity_since">Засинання (input_datetime)</string>
     <string name="ha_entity_minutes">Хвилин сну (input_number)</string>
     <string name="ha_test">Перевірити з’єднання</string>
     <string name="ha_save">Зберегти</string>
-    <string name="ha_hint">Хелпери створюються в Home Assistant; застосунок лише пише в них.</string>
+    <string name="ha_hint">Застосунок лише пише; сам він нічого в Home Assistant не створює.</string>
 </resources>

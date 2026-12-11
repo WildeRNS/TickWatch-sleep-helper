@@ -24,8 +24,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import io.github.wilderens.sleepsync.mobile.R
-import io.github.wilderens.sleepsync.mobile.data.HomeAssistantSettings
-import io.github.wilderens.sleepsync.mobile.ha.HomeAssistantClient
+import io.github.wilderens.sleepsync.shared.ha.HomeAssistantClient
+import io.github.wilderens.sleepsync.shared.ha.HomeAssistantSettings
+import io.github.wilderens.sleepsync.shared.ha.PublishMode
 import kotlinx.coroutines.launch
 
 /**
@@ -86,31 +87,60 @@ fun HomeAssistantCard(
                 modifier = Modifier.fillMaxWidth(),
             )
 
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(stringResource(R.string.ha_mode_helpers), style = MaterialTheme.typography.bodyMedium)
+                    Text(stringResource(R.string.ha_mode_hint), style = MaterialTheme.typography.bodySmall)
+                }
+                Switch(
+                    checked = draft.mode == PublishMode.HELPERS,
+                    onCheckedChange = {
+                        commit(draft.copy(mode = if (it) PublishMode.HELPERS else PublishMode.STATE))
+                    },
+                )
+            }
+
             Text(
                 text = stringResource(R.string.ha_entities),
                 style = MaterialTheme.typography.labelLarge,
             )
-            OutlinedTextField(
-                value = draft.sleepEntity,
-                onValueChange = { draft = draft.copy(sleepEntity = it) },
-                label = { Text(stringResource(R.string.ha_entity_sleep)) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            OutlinedTextField(
-                value = draft.sinceEntity,
-                onValueChange = { draft = draft.copy(sinceEntity = it) },
-                label = { Text(stringResource(R.string.ha_entity_since)) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            OutlinedTextField(
-                value = draft.minutesEntity,
-                onValueChange = { draft = draft.copy(minutesEntity = it) },
-                label = { Text(stringResource(R.string.ha_entity_minutes)) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
+            when (draft.mode) {
+                PublishMode.STATE -> OutlinedTextField(
+                    value = draft.sleepEntity,
+                    onValueChange = { draft = draft.copy(sleepEntity = it) },
+                    label = { Text(stringResource(R.string.ha_entity_state)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                PublishMode.HELPERS -> {
+                    OutlinedTextField(
+                        value = draft.booleanEntity,
+                        onValueChange = { draft = draft.copy(booleanEntity = it) },
+                        label = { Text(stringResource(R.string.ha_entity_boolean)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = draft.sinceEntity,
+                        onValueChange = { draft = draft.copy(sinceEntity = it) },
+                        label = { Text(stringResource(R.string.ha_entity_since)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = draft.minutesEntity,
+                        onValueChange = { draft = draft.copy(minutesEntity = it) },
+                        label = { Text(stringResource(R.string.ha_entity_minutes)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
