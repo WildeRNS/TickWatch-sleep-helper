@@ -167,7 +167,32 @@ admin user, the entity ids and the mode switch. The token is kept in private pre
 UI and never logged. `Check connection` calls `GET /api/`, which separates a wrong token from a network
 problem.
 
-Wear OS drops Wi-Fi while the screen is off, so every publish first asks for a Wi-Fi network
+### The BLE bridge: the watch does not need Wi-Fi at all
+
+The watch no longer reaches Home Assistant itself. It advertises a BLE peripheral and the phone
+connects as the central, so **everything travels over Bluetooth**: live sleep state, finished sessions,
+and the DND / silent-mode state in both directions. The phone keeps the internet connection and does
+the Home Assistant writes, which removes the Wi-Fi toggle from the equation entirely — the watch does
+not need Wi-Fi on, and a night is stored even if the watch never sees a network.
+
+- Transport: one GATT service (`7a1e0000-…`) with two characteristics, watch→phone (notify) and
+  phone→watch (write). Messages are JSON, split into `MTU - 9` byte frames by `BleFrames` and
+  reassembled on the other side; the framing has unit tests for out-of-order, duplicated and
+  interleaved frames.
+- Reliability: both ends keep a persistent outbox on disk and drop a message only when the peer
+  acknowledges it. "The phone was charging in another room" therefore delays a night instead of
+  losing it; the outbox is bounded to 32 messages and the watch keeps at most three sessions with the
+  heart-rate series reduced to 360 points.
+- Quiet sync: each side watches `ACTION_INTERRUPTION_FILTER_CHANGED` and `RINGER_MODE_CHANGED`,
+  sends its state with an `origin`, and applies the other side's state without echoing it back.
+- Permissions: `BLUETOOTH_ADVERTISE` + `BLUETOOTH_CONNECT` on the watch, `BLUETOOTH_SCAN` +
+  `BLUETOOTH_CONNECT` on the phone, granted once with `adb shell pm grant <package> <permission>`;
+  `ACCESS_NOTIFICATION_POLICY` (DND access) is still needed on both sides to apply a remote state.
+- Status: **the protocol and the framing are unit-tested; the radio link itself has not yet been
+  verified on hardware** — the two devices were away from the machines when this was built.
+
+The direct Wi-Fi path is still in the code as a fallback (a `binary_sensor` or helper writes), and
+`Wear OS drops Wi-Fi while the screen is off, so every publish first asks for a Wi-Fi network
 (`ConnectivityManager.requestNetwork`) and waits up to 25 s for one; without that the request would sit
 until the watch felt like waking the radio. What the app cannot do is turn the Wi-Fi **toggle** back
 on — Android forbids apps from enabling the radio — so with Wi-Fi switched off in quick settings,

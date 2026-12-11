@@ -29,6 +29,67 @@ class HomeAssistantClient(private val settings: HomeAssistantSettings) {
         data class Failure(val message: String) : Result
     }
 
+    /** What the phone shows as "last night", read back from Home Assistant. */
+    data class LastNight(
+        val asleep: Boolean,
+        val since: String?,
+        val minutes: Int,
+    )
+
+    /**
+     * Read the last sleep back from Home Assistant — this is how the phone shows a night without the
+     * Wear OS Data Layer, which has no node to talk to when the phone has no companion app.
+     *
+     * Returns null when the entities are missing or Home Assistant is unreachable; the caller shows
+     * "unknown" rather than an error, because a missing night is not a failure of the phone app.
+     */
+    suspend fun lastNight(): LastNight? = withContext(Dispatchers.IO) {
+        try {
+            when (settings.mode) {
+                PublishMode.HELPERS -> {
+                    val asleep = entityState(settings.booleanEntity) == "on"
+                    val since = readState(settings.sinceEntity)?.state
+                    val minutes = readState(settings.minutesEntity)?.state?.toDoubleOrNull()?.toInt()
+                    LastNight(asleep, since, minutes ?: 0)
+                }
+
+                PublishMode.STATE -> {
+                    val state = readState(settings.sleepEntity) ?: return@withContext null
+                    LastNight(
+                        asleep = state.state == "on",
+                        since = state.attributes["asleep_since"],
+                        minutes = state.attributes["asleep_minutes"]?.toDoubleOrNull()?.toInt() ?: 0,
+                    )
+                }
+            }
+        } catch (e: IOException) {
+            Log.w(TAG, "Cannot read the last night", e)
+            null
+        }
+    }
+
+    private class EntityState(val state: String, val attributes: Map<String, String>)
+
+    private fun readState(entity: String): EntityState? {
+        val connection = open("/api/states/$entity")
+        return try {
+            if (connection.responseCode !in 200..299) return null
+            val body = connection.inputStream.bufferedReader().use { it.readText() }
+            val root = Json.parseToJsonElement(body).jsonObject
+            val attributes = root["attributes"]?.jsonObject?.entries
+                ?.associate { entry ->
+                    entry.key to (runCatching { entry.value.jsonPrimitive.content }.getOrNull()
+                        ?: entry.value.toString())
+                }
+                .orEmpty()
+            EntityState(root["state"]?.jsonPrimitive?.content.orEmpty(), attributes)
+        } catch (e: IOException) {
+            null
+        } finally {
+            connection.disconnect()
+        }
+    }
+
     /** Read-only check for the settings screen: token accepted, API reachable. */
     suspend fun ping(): Result = withContext(Dispatchers.IO) {
         try {

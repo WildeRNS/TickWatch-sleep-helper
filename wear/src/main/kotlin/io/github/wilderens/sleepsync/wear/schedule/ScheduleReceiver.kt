@@ -7,6 +7,7 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import io.github.wilderens.sleepsync.shared.ScheduleWindow
 import io.github.wilderens.sleepsync.wear.R
+import io.github.wilderens.sleepsync.wear.ha.HomeAssistantPublisher
 import io.github.wilderens.sleepsync.wear.TrackingState
 import io.github.wilderens.sleepsync.wear.sleep.SleepTrackingService
 
@@ -51,6 +52,8 @@ class ScheduleReceiver : BroadcastReceiver() {
             -> SleepScheduler(context).applyCurrentState()
 
             Intent.ACTION_POWER_CONNECTED -> {
+                // Just woken up and close to a charger: the best moment to deliver a pending state.
+                HomeAssistantPublisher.get(context).flush()
                 if (TrackingState.running.value) {
                     Log.i(TAG, "Watch put on the charger — stopping the recording")
                     SleepTrackingService.stopAuto(context)

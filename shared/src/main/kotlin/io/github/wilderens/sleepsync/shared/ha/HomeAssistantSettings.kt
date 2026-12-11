@@ -42,6 +42,25 @@ data class HomeAssistantSettings(
     val configured: Boolean get() = baseUrl.isNotBlank() && token.isNotBlank() && sleepEntity.isNotBlank()
 }
 
+/** A state that did not reach Home Assistant yet: retried on network, charge, app start and alarms. */
+data class PendingPublish(val asleep: Boolean, val sinceUtcMs: Long?, val minutes: Int) {
+
+    val signature: String get() = "$asleep:${sinceUtcMs ?: 0L}:$minutes"
+
+    fun encode(): String = "$asleep|${sinceUtcMs ?: 0L}|$minutes"
+
+    companion object {
+        fun decode(raw: String?): PendingPublish? {
+            val parts = raw?.split('|') ?: return null
+            if (parts.size != 3) return null
+            val asleep = parts[0].toBooleanStrictOrNull() ?: return null
+            val since = parts[1].toLongOrNull() ?: return null
+            val minutes = parts[2].toIntOrNull() ?: return null
+            return PendingPublish(asleep, since.takeIf { it > 0L }, minutes)
+        }
+    }
+}
+
 /** Persistence for [HomeAssistantSettings]. */
 class HomeAssistantStore private constructor(context: Context) {
 
@@ -76,11 +95,18 @@ class HomeAssistantStore private constructor(context: Context) {
             .apply()
     }
 
-    /** Last state that could not be published, retried on the next transition or app start. */
-    fun pending(): String? = prefs.getString(KEY_PENDING, null)
+    /** Last state that never reached Home Assistant; retried until it does. */
+    fun pending(): PendingPublish? = PendingPublish.decode(prefs.getString(KEY_PENDING, null))
 
-    fun setPending(payload: String?) {
-        prefs.edit().putString(KEY_PENDING, payload).apply()
+    fun setPending(payload: PendingPublish?) {
+        prefs.edit().putString(KEY_PENDING, payload?.encode()).apply()
+    }
+
+    /** How many retries have been spent on the current pending state, so a dead endpoint stops trying. */
+    fun retryCount(): Int = prefs.getInt(KEY_RETRIES, 0)
+
+    fun setRetryCount(count: Int) {
+        prefs.edit().putInt(KEY_RETRIES, count).apply()
     }
 
     companion object {
@@ -102,5 +128,6 @@ class HomeAssistantStore private constructor(context: Context) {
         private const val KEY_SINCE_ENTITY = "since_entity"
         private const val KEY_MINUTES_ENTITY = "minutes_entity"
         private const val KEY_PENDING = "pending"
+        private const val KEY_RETRIES = "retries"
     }
 }

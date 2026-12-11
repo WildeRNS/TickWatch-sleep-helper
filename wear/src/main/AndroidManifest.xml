@@ -17,8 +17,22 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+    <!-- The BLE bridge to the phone: advertising peripheral plus a GATT server. -->
+    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission
+        android:name="android.permission.BLUETOOTH"
+        android:maxSdkVersion="30" />
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_ADMIN"
+        android:maxSdkVersion="30" />
+
+    <uses-feature
+        android:name="android.hardware.bluetooth_le"
+        android:required="true" />
 
     <application
+        android:name=".BridgeApp"
         android:allowBackup="true"
         android:usesCleartextTraffic="true"
         android:icon="@mipmap/ic_launcher"
@@ -67,6 +81,15 @@
             android:name=".DebugActivity"
             android:exported="true"
             android:theme="@android:style/Theme.NoDisplay" />
+
+        <!-- Retries a sleep state that never reached Home Assistant: no Wi-Fi at the moment, no loss. -->
+        <receiver
+            android:name=".ha.HaRetryReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="io.github.wilderens.sleepsync.wear.HA_RETRY" />
+            </intent-filter>
+        </receiver>
 
         <receiver
             android:name=".schedule.ScheduleReceiver"

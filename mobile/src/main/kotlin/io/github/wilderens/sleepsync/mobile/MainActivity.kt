@@ -27,7 +27,9 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import io.github.wilderens.sleepsync.shared.LiveSleepState
 import androidx.compose.ui.Alignment
@@ -39,8 +41,11 @@ import androidx.compose.ui.unit.dp
 import java.text.SimpleDateFormat
 import java.util.Locale
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.wilderens.sleepsync.shared.ha.HomeAssistantClient
+import io.github.wilderens.sleepsync.shared.ha.HomeAssistantSettings
 import io.github.wilderens.sleepsync.shared.ha.HomeAssistantStore
 import io.github.wilderens.sleepsync.mobile.data.LiveStateRepository
+import io.github.wilderens.sleepsync.mobile.ble.BleBridgeService
 import io.github.wilderens.sleepsync.mobile.ha.HomeAssistantPublisher
 import io.github.wilderens.sleepsync.mobile.ui.HomeAssistantCard
 import io.github.wilderens.sleepsync.mobile.data.SettingsRepository
@@ -75,6 +80,22 @@ fun MobileApp() {
     val haSettings by HomeAssistantStore.get(context).settings.collectAsStateWithLifecycle()
     val publisher = remember { HomeAssistantPublisher.get(context) }
     LaunchedEffect(Unit) { publisher.start() }
+    // Foreground start is allowed here, which is why the bridge is (re)started from the UI as well.
+    LaunchedEffect(Unit) { BleBridgeService.start(context) }
+
+    // The phone has no Wear OS companion, so the Data Layer never delivers a night here. Home
+    // Assistant is the shared record: read the last sleep back from it instead.
+    var lastNight by remember { mutableStateOf<HomeAssistantClient.LastNight?>(null) }
+    var lastNightLoaded by remember { mutableStateOf(false) }
+    LaunchedEffect(haSettings) {
+        lastNightLoaded = false
+        lastNight = if (haSettings.enabled && haSettings.configured) {
+            HomeAssistantClient(haSettings).lastNight()
+        } else {
+            null
+        }
+        lastNightLoaded = true
+    }
 
     fun persist(updated: SleepSchedule) {
         settings.updateLocal(updated)
@@ -96,6 +117,7 @@ fun MobileApp() {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item { LiveStateCard(live) }
+            item { LastNightCard(haSettings, lastNight, lastNightLoaded) }
             item { HomeAssistantCard(haSettings) { HomeAssistantStore.get(context).save(it); publisher.republish() } }
             item { ScheduleCard(schedule, synced, ::persist) }
 
@@ -106,6 +128,44 @@ fun MobileApp() {
                     SessionCard(session)
                 }
             }
+        }
+    }
+}
+
+/**
+ * The last night as Home Assistant recorded it.
+ *
+ * This is the phone's only honest source of a finished night: without a Wear OS companion the Data
+ * Layer has no node, so sessions never arrive here and the list below holds only what was imported
+ * by hand. Hidden entirely when Home Assistant is not configured.
+ */
+@Composable
+private fun LastNightCard(
+    settings: HomeAssistantSettings,
+    night: HomeAssistantClient.LastNight?,
+    loaded: Boolean,
+) {
+    if (!settings.enabled || !settings.configured) return
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.last_night_title),
+                style = MaterialTheme.typography.titleMedium,
+            )
+            val text = when {
+                !loaded -> "…"
+                night == null -> stringResource(R.string.last_night_none)
+                night.minutes > 0 -> stringResource(
+                    R.string.last_night_value,
+                    night.since ?: stringResource(R.string.last_night_unknown_time),
+                    night.minutes,
+                )
+                else -> stringResource(R.string.last_night_awake)
+            }
+            Text(text = text, style = MaterialTheme.typography.bodyMedium)
         }
     }
 }

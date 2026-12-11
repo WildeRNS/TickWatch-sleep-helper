@@ -43,6 +43,7 @@ import androidx.wear.compose.material3.TimePicker
 import androidx.wear.compose.material3.TimePickerType
 import io.github.wilderens.sleepsync.shared.SleepSchedule
 import io.github.wilderens.sleepsync.wear.dnd.DndController
+import io.github.wilderens.sleepsync.wear.ha.HomeAssistantPublisher
 import io.github.wilderens.sleepsync.wear.schedule.ChargingState
 import io.github.wilderens.sleepsync.wear.schedule.ScheduleCoordinator
 import io.github.wilderens.sleepsync.wear.schedule.SleepScheduler
@@ -119,6 +120,8 @@ fun WearApp() {
         if ((TrackingState.pendingSessions.value > 0) && !TrackingState.running.value) {
             runCatching { SleepTrackingService.flush(context) }
                 .onFailure { Log.w(UI_TAG, "Queue flush failed at start", it) }
+            // The app is on screen and the user is right here: a good moment for a pending publish.
+            HomeAssistantPublisher.get(context).flush()
         }
     }
 

@@ -5,6 +5,7 @@ import android.util.Log
 import io.github.wilderens.sleepsync.shared.ha.HomeAssistantClient
 import io.github.wilderens.sleepsync.shared.ha.HomeAssistantSettings
 import io.github.wilderens.sleepsync.shared.ha.HomeAssistantStore
+import io.github.wilderens.sleepsync.shared.ha.PendingPublish
 import io.github.wilderens.sleepsync.mobile.data.LiveStateRepository
 import io.github.wilderens.sleepsync.shared.LiveSleepState
 import kotlinx.coroutines.CoroutineScope
@@ -68,7 +69,7 @@ class HomeAssistantPublisher private constructor(context: Context) {
                 Log.i(TAG, "Published to Home Assistant: asleep=$asleep minutes=$minutes")
             }
             is HomeAssistantClient.Result.Failure -> {
-                store.setPending(signature)
+                store.setPending(PendingPublish(asleep, since, minutes))
                 Log.w(TAG, "Publishing to Home Assistant failed: ${result.message}")
             }
         }

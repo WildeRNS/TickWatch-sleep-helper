@@ -28,6 +28,9 @@ import io.github.wilderens.sleepsync.wear.schedule.SleepScheduleStore
 import io.github.wilderens.sleepsync.wear.schedule.SleepScheduler
 import io.github.wilderens.sleepsync.wear.schedule.StopState
 import io.github.wilderens.sleepsync.shared.LiveSleepState
+import io.github.wilderens.sleepsync.shared.ble.BridgeJson
+import io.github.wilderens.sleepsync.shared.ble.BridgeMessage
+import io.github.wilderens.sleepsync.wear.ble.BleBridgeServer
 import io.github.wilderens.sleepsync.wear.sync.LiveStateSender
 import io.github.wilderens.sleepsync.wear.sync.PendingQueue
 import io.github.wilderens.sleepsync.wear.sync.SleepSender
@@ -96,6 +99,8 @@ class SleepTrackingService : LifecycleService() {
         applyDetectedState()
         // Keeps the Home Assistant minute counter fresh without publishing on every heartbeat.
         if (TrackingState.running.value) publishDetectedState()
+        // A state that never reached Home Assistant gets another chance while the service runs.
+        HomeAssistantPublisher.get(this).flush()
         syncDndWithDetection()
         reassertDndIfOverridden()
         if (ChargingState.isCharging(this)) {
@@ -367,6 +372,18 @@ class SleepTrackingService : LifecycleService() {
             asleepSinceUtcMs = since,
             updatedAtUtcMs = System.currentTimeMillis(),
         )
+        // The BLE bridge is the primary path: the watch has no internet of its own any more.
+        runCatching {
+            BleBridgeServer.get(this).send(
+                BridgeMessage.State(
+                    asleep = asleep,
+                    sinceUtcMs = since,
+                    minutes = if (asleep && since != null) ((System.currentTimeMillis() - since) / 60_000L).toInt() else 0,
+                    sessionRunning = running,
+                    atUtcMs = state.updatedAtUtcMs,
+                ),
+            )
+        }
         workScope.launch {
             runCatching { LiveStateSender(this@SleepTrackingService).send(state) }
         }
@@ -461,6 +478,15 @@ class SleepTrackingService : LifecycleService() {
             "Session ${session.sessionId}: motion=${detector.motionCount()}, pulse=${detector.pulseCount()}, " +
                 "asleep=${session.asleepMs / 60_000} min of ${session.durationMs / 60_000} min",
         )
+        // Hand the night to the phone over BLE first: the phone stores it and is the only device
+        // with an internet connection. The Data Layer send below stays as a second, best-effort path.
+        runCatching {
+            BleBridgeServer.get(this).send(
+                BridgeMessage.Session(
+                    payload = BridgeJson.encodeSession(session),
+                ),
+            )
+        }.onFailure { Log.w(TAG, "Cannot hand the session to the bridge", it) }
         val queue = PendingQueue(this)
         queue.add(session)
         TrackingState.pendingSessions.value = queue.size()

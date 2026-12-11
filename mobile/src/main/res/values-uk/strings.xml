@@ -33,6 +33,14 @@
     <string name="live_started">Трекінг з %1$s</string>
     <string name="live_no_session">Годинник зараз не відслідковує</string>
     <string name="ha_title">Home Assistant</string>
+    <string name="bridge_channel">Міст до годинника</string>
+    <string name="bridge_title">Підключено до годинника</string>
+    <string name="bridge_text">Сон, DND і беззвучний режим ідуть через Bluetooth</string>
+    <string name="last_night_title">Остання ніч (з Home Assistant)</string>
+    <string name="last_night_value">Сон з %1$s, %2$d хв</string>
+    <string name="last_night_awake">Зараз не спить</string>
+    <string name="last_night_none">У Home Assistant ще немає даних про сон</string>
+    <string name="last_night_unknown_time">час невідомий</string>
     <string name="ha_enabled">Публікувати стан сну</string>
     <string name="ha_url">Адреса</string>
     <string name="ha_token">Довгостроковий токен</string>

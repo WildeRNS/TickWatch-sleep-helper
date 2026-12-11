@@ -1,0 +1,95 @@
+package io.github.wilderens.sleepsync.wear
+
+import android.app.Application
+import android.app.NotificationManager
+import android.os.Build
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioManager
+import android.util.Log
+import io.github.wilderens.sleepsync.shared.ble.BridgeMessage
+import io.github.wilderens.sleepsync.shared.ble.QuietControl
+import io.github.wilderens.sleepsync.shared.ble.QuietSnapshot
+import io.github.wilderens.sleepsync.wear.ble.BleBridgeServer
+
+/**
+ * Brings the BLE bridge up as soon as the watch process exists: the boot receiver, the schedule alarm
+ * and the app all land here, and the phone may connect at any of those moments.
+ *
+ * The quiet state (DND + ringer) is mirrored in both directions: a change made on the watch is sent to
+ * the phone, and a `Quiet` message from the phone is applied here. The message carries its origin, so
+ * the resulting local broadcast is not echoed back and forth forever.
+ */
+class BridgeApp : Application() {
+
+    private var quietReceiver: BroadcastReceiver? = null
+
+    @Volatile
+    private var lastSentQuiet: String? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        val server = BleBridgeServer.get(this)
+        server.setListener(::onMessage)
+        server.onPeerConnected = { sendQuiet(readQuietKey()) }
+        server.start()
+        registerQuietReceiver()
+    }
+
+    private fun onMessage(message: BridgeMessage) {
+        if (message !is BridgeMessage.Quiet) return
+        if (message.origin == BridgeMessage.ORIGIN_WATCH) return
+        QuietControl.apply(this, QuietSnapshot(message.dnd, message.ringerMode)).let { changed ->
+            Log.i(TAG, "Applied the phone quiet state: dnd=${message.dnd} ringer=${message.ringerMode} changed=$changed")
+        }
+        lastSentQuiet = readQuietKey()
+    }
+
+    private fun registerQuietReceiver() {
+        if (quietReceiver != null) return
+        val filter = IntentFilter().apply {
+            addAction(NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED)
+            addAction(AudioManager.RINGER_MODE_CHANGED_ACTION)
+        }
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                sendQuiet(readQuietKey())
+            }
+        }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(receiver, filter)
+            }
+            quietReceiver = receiver
+        }.onFailure { Log.w(TAG, "Cannot watch the quiet state", it) }
+    }
+
+    /** Sends the current DND/ringer state unless it is the one we just applied or sent. */
+    private fun sendQuiet(key: String?) {
+        val snapshot = QuietControl.read(this) ?: return
+        if (key == null || key == lastSentQuiet) return
+        lastSentQuiet = key
+        BleBridgeServer.get(this).send(
+            BridgeMessage.Quiet(
+                dnd = snapshot.dnd,
+                ringerMode = snapshot.ringerMode,
+                atUtcMs = System.currentTimeMillis(),
+                origin = BridgeMessage.ORIGIN_WATCH,
+            ),
+        )
+        Log.i(TAG, "Sent the watch quiet state: $snapshot")
+    }
+
+    private fun readQuietKey(): String? {
+        val snapshot = QuietControl.read(this) ?: return null
+        return "${snapshot.dnd}:${snapshot.ringerMode}"
+    }
+
+    private companion object {
+        const val TAG = "QuietControl"
+    }
+}

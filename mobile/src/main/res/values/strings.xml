@@ -33,6 +33,14 @@
     <string name="live_started">Tracking since %1$s</string>
     <string name="live_no_session">The watch is not tracking right now</string>
     <string name="ha_title">Home Assistant</string>
+    <string name="bridge_channel">Watch bridge</string>
+    <string name="bridge_title">Connected to the watch</string>
+    <string name="bridge_text">Sleep data, DND and silent mode travel over Bluetooth</string>
+    <string name="last_night_title">Last night (from Home Assistant)</string>
+    <string name="last_night_value">Asleep since %1$s, %2$d min</string>
+    <string name="last_night_awake">Not asleep right now</string>
+    <string name="last_night_none">No sleep data in Home Assistant yet</string>
+    <string name="last_night_unknown_time">unknown time</string>
     <string name="ha_enabled">Publish sleep state</string>
     <string name="ha_url">Address</string>
     <string name="ha_token">Long-lived token</string>
