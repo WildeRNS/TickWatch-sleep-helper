@@ -4,6 +4,7 @@ import android.util.Log
 import com.google.android.gms.wearable.MessageEvent
 import com.google.android.gms.wearable.WearableListenerService
 import io.github.wilderens.sleepsync.mobile.data.LiveStateRepository
+import io.github.wilderens.sleepsync.mobile.ha.HomeAssistantPublisher
 import io.github.wilderens.sleepsync.mobile.data.SettingsRepository
 import io.github.wilderens.sleepsync.mobile.data.SleepRepository
 import io.github.wilderens.sleepsync.shared.LiveSleepState
@@ -49,6 +50,7 @@ class SleepWearListenerService : WearableListenerService() {
             json.decodeFromString(LiveSleepState.serializer(), String(event.data, Charsets.UTF_8))
         }.onSuccess { state ->
             LiveStateRepository.get(applicationContext).update(state)
+            HomeAssistantPublisher.get(applicationContext).onState(state)
             Log.i(TAG, "Live state from ${event.sourceNodeId}: running=${state.sessionRunning} asleep=${state.asleep}")
         }.onFailure {
             Log.e(TAG, "Failed to parse a live state from ${event.sourceNodeId}", it)

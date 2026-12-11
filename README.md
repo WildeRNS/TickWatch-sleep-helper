@@ -124,6 +124,45 @@ Sessions shorter than 10 minutes are not stored (protection against accidental t
   `SilentModeStateMachine` (unit-tested) plus a thin `SilentModeController` wrapper, with its own
   pair of alarms.
 
+## Home Assistant
+
+The phone mirrors the live sleep state into Home Assistant over the REST API, so automations can
+react to a real "asleep" signal instead of a time window. It writes to **helpers**, not to a bare
+`/api/states` entity: a state pushed that way lives only in Home Assistant's memory, disappears on
+the next restart and never shows up in the entity registry. Helpers are real entities, so a template
+binary sensor built on them can carry attributes and survive a restart.
+
+Settings live on the phone (`Home Assistant` card): address (use `https://…` when the instance is
+published), a long-lived access token of an admin user, and the three entity ids. The token is kept in
+the app's private preferences, is masked in the UI and never logged. `Check connection` calls
+`GET /api/`, which separates a wrong token from a network problem.
+
+The app writes on every start, stop and asleep/awake transition, and re-writes the minute counter
+every quarter of an hour while asleep:
+
+| Call | Body | Meaning |
+| --- | --- | --- |
+| `input_boolean/turn_on` / `turn_off` | `entity_id` | sleeping now |
+| `input_datetime/set_datetime` | `entity_id`, `datetime` | when the sleep started |
+| `input_number/set_value` | `entity_id`, `value` | minutes slept in this session |
+
+Expected helpers: `input_boolean.watch_sleep`, `input_datetime.watch_sleep_since`,
+`input_number.watch_sleep_minutes`. A service call for a missing entity answers `200` with an empty
+change list, so the app re-reads the boolean after writing and reports "entity does not exist"
+instead of pretending success.
+
+Attributes (`since`, duration) belong to a template binary sensor on the Home Assistant side, because
+`input_boolean` itself cannot hold them; creating the helpers and the template is Home Assistant
+configuration, not app configuration.
+
+Two device-side traps found while wiring this up on a LineageOS phone:
+
+- an app that Android treats as "restricted" (unused app / restricted network access) gets every
+  packet rejected by `netd` (`UID policy=REJECT_ALL`). Then DNS fails and TCP times out while `ping`
+  from `adb shell` still works — the fix is to stop restricting the app, not to touch the code;
+- `INTERNET` and, for plain `http://` on a LAN, cleartext traffic must be allowed in the manifest
+  (both are), but a published `https://` endpoint avoids the cleartext exception entirely.
+
 ## Toolchain
 
 | Component | Version |

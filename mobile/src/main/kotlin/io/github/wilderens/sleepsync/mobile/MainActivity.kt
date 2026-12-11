@@ -27,6 +27,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import io.github.wilderens.sleepsync.shared.LiveSleepState
 import androidx.compose.ui.Alignment
@@ -38,7 +39,10 @@ import androidx.compose.ui.unit.dp
 import java.text.SimpleDateFormat
 import java.util.Locale
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.wilderens.sleepsync.mobile.data.HomeAssistantStore
 import io.github.wilderens.sleepsync.mobile.data.LiveStateRepository
+import io.github.wilderens.sleepsync.mobile.ha.HomeAssistantPublisher
+import io.github.wilderens.sleepsync.mobile.ui.HomeAssistantCard
 import io.github.wilderens.sleepsync.mobile.data.SettingsRepository
 import io.github.wilderens.sleepsync.mobile.data.SleepRepository
 import io.github.wilderens.sleepsync.shared.SleepSchedule
@@ -68,6 +72,9 @@ fun MobileApp() {
     val schedule by settings.schedule.collectAsStateWithLifecycle()
     val synced by settings.synced.collectAsStateWithLifecycle()
     val live by LiveStateRepository.get(context).state.collectAsStateWithLifecycle()
+    val haSettings by HomeAssistantStore.get(context).settings.collectAsStateWithLifecycle()
+    val publisher = remember { HomeAssistantPublisher.get(context) }
+    LaunchedEffect(Unit) { publisher.start() }
 
     fun persist(updated: SleepSchedule) {
         settings.updateLocal(updated)
@@ -89,6 +96,7 @@ fun MobileApp() {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item { LiveStateCard(live) }
+            item { HomeAssistantCard(haSettings) { HomeAssistantStore.get(context).save(it); publisher.republish() } }
             item { ScheduleCard(schedule, synced, ::persist) }
 
             if (sessions.isEmpty()) {

@@ -32,4 +32,15 @@
     <string name="live_since">Sleeping since %1$s</string>
     <string name="live_started">Tracking since %1$s</string>
     <string name="live_no_session">The watch is not tracking right now</string>
+    <string name="ha_title">Home Assistant</string>
+    <string name="ha_enabled">Publish sleep state</string>
+    <string name="ha_url">Address</string>
+    <string name="ha_token">Long-lived token</string>
+    <string name="ha_entities">Helpers</string>
+    <string name="ha_entity_sleep">Sleep switch (input_boolean)</string>
+    <string name="ha_entity_since">Fell asleep at (input_datetime)</string>
+    <string name="ha_entity_minutes">Minutes asleep (input_number)</string>
+    <string name="ha_test">Check connection</string>
+    <string name="ha_save">Save</string>
+    <string name="ha_hint">The helpers live in Home Assistant; the app only writes to them.</string>
 </resources>

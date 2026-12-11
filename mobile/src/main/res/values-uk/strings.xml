@@ -32,4 +32,15 @@
     <string name="live_since">Спить з %1$s</string>
     <string name="live_started">Трекінг з %1$s</string>
     <string name="live_no_session">Годинник зараз не відслідковує</string>
+    <string name="ha_title">Home Assistant</string>
+    <string name="ha_enabled">Публікувати стан сну</string>
+    <string name="ha_url">Адреса</string>
+    <string name="ha_token">Довгостроковий токен</string>
+    <string name="ha_entities">Хелпери</string>
+    <string name="ha_entity_sleep">Перемикач сну (input_boolean)</string>
+    <string name="ha_entity_since">Засинання (input_datetime)</string>
+    <string name="ha_entity_minutes">Хвилин сну (input_number)</string>
+    <string name="ha_test">Перевірити з’єднання</string>
+    <string name="ha_save">Зберегти</string>
+    <string name="ha_hint">Хелпери створюються в Home Assistant; застосунок лише пише в них.</string>
 </resources>
