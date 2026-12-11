@@ -114,6 +114,12 @@ fun WearApp() {
     LaunchedEffect(Unit) {
         TrackingState.pendingSessions.value = PendingQueue(context).size()
         schedule = coordinator.current()
+        // A finished night must reach the phone without the wearer hunting for the retry button:
+        // delivery is retried as soon as the app is opened and the watch actually runs in foreground.
+        if ((TrackingState.pendingSessions.value > 0) && !TrackingState.running.value) {
+            runCatching { SleepTrackingService.flush(context) }
+                .onFailure { Log.w(UI_TAG, "Queue flush failed at start", it) }
+        }
     }
 
     // The permission is granted outside the app (adb or system settings), so refresh it on resume —

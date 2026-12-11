@@ -192,7 +192,7 @@ class SleepTrackingService : LifecycleService() {
             }
             ACTION_START -> startTracking(auto = intent.getBooleanExtra(EXTRA_AUTO, false))
             ACTION_HEARTBEAT -> heartbeat()
-            ACTION_FLUSH -> flushQueue()
+            ACTION_FLUSH -> flushAndStop()
             else -> {
                 // System restart without an intent: resume only if the sleep window is open now.
                 val schedule = SleepScheduleStore(this).load()
@@ -449,17 +449,51 @@ class SleepTrackingService : LifecycleService() {
         SleepScheduler(this).applyCurrentState()
     }
 
+    /**
+     * Deliver the queue, then stop.
+     *
+     * A merely started service is killed as soon as the app goes idle ("Stopping service due to app
+     * idle"), which cancels the send job mid-flight — that is how a finished night stayed stuck in
+     * the queue. While delivery runs, the service therefore holds the foreground; it is dropped again
+     * once the queue is handled and only when no session is being tracked.
+     */
+    private fun flushAndStop() {
+        val trackingActive = detector != null
+        Log.i(TAG, "Flush requested (tracking=$trackingActive)")
+        if (!trackingActive) attachForeground()
+        Log.i(TAG, "Flush foreground attached")
+        workScope.launch {
+            try {
+                deliverQueue()
+            } finally {
+                if (!trackingActive) shutdown()
+            }
+        }
+    }
+
     /** Retry delivery of everything queued so far (called from the UI). */
     private fun flushQueue() {
-        workScope.launch {
+        workScope.launch { deliverQueue() }
+    }
+
+    /** Suspending body shared by the retry button and [flushAndStop]. */
+    private suspend fun deliverQueue() {
+        run {
             val queue = PendingQueue(this@SleepTrackingService)
             val sender = SleepSender(this@SleepTrackingService)
             val pending = queue.all()
             if (pending.isEmpty()) {
                 TrackingState.status.value = getString(R.string.status_queue_empty)
-                return@launch
+                return
             }
-            val left = pending.filterNot { sender.send(it) }
+            Log.i(TAG, "Flush: ${pending.size} queued")
+            acquireWakeLock(SEND_WAKE_LOCK_MS)
+            val left = try {
+                pending.filterNot { sender.send(it) }
+            } finally {
+                releaseWakeLock()
+            }
+            Log.i(TAG, "Flush: ${pending.size - left.size} sent, ${left.size} left")
             queue.replace(left)
             TrackingState.pendingSessions.value = left.size
             TrackingState.status.value = if (left.isEmpty()) {
@@ -543,11 +577,13 @@ class SleepTrackingService : LifecycleService() {
 
     /** Drops the foreground state and stops the service — only after saving and sending. */
     private fun shutdown() {
+        Log.i(TAG, "Shutdown: dropping foreground and stopping")
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     override fun onDestroy() {
+        Log.i(TAG, "onDestroy (tracking=${detector != null})")
         val activeDetector = detector
         if (activeDetector != null) {
             val endMs = System.currentTimeMillis()
