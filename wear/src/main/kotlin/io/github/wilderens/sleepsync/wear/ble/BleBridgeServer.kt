@@ -21,7 +21,10 @@ import androidx.core.content.ContextCompat
 import io.github.wilderens.sleepsync.shared.ble.BleFrames
 import io.github.wilderens.sleepsync.shared.ble.BridgeOutbox
 import io.github.wilderens.sleepsync.shared.ble.BleIds
+import io.github.wilderens.sleepsync.shared.ble.BridgeJson
 import io.github.wilderens.sleepsync.shared.ble.BridgeMessage
+import io.github.wilderens.sleepsync.wear.TrackingState
+import io.github.wilderens.sleepsync.wear.sync.PendingQueue
 import java.util.UUID
 
 /**
@@ -232,7 +235,23 @@ class BleBridgeServer private constructor(context: Context) {
                 return
             }
             if (message is BridgeMessage.Ack) {
+                val acknowledged = outbox.all().firstOrNull { it.id == message.messageId }
                 outbox.remove(message.messageId)
+                // An acknowledged session is stored on the phone, so it must also leave the Data
+                // Layer queue: otherwise the watch keeps reporting a night as "not sent" forever.
+                acknowledged?.let { entry ->
+                    val bridged = BridgeMessage.decode(entry.payload)
+                    if (bridged is BridgeMessage.Session) {
+                        val session = BridgeJson.decodeSession(bridged.payload)
+                        if (session != null) {
+                            val queue = PendingQueue(appContext)
+                            queue.replace(queue.all().filterNot { it.sessionId == session.sessionId })
+                            TrackingState.pendingSessions.value = queue.size()
+                            TrackingState.lastSyncMs.value = System.currentTimeMillis()
+                            Log.i(TAG, "Night ${session.sessionId} reached the phone")
+                        }
+                    }
+                }
                 Log.i(TAG, "Phone acknowledged ${message.messageId}, ${outbox.pendingCount()} left")
                 return
             }
