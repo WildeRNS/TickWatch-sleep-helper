@@ -205,7 +205,10 @@ class BleBridgeClient private constructor(context: Context) {
         override fun onConnectionStateChange(connection: BluetoothGatt, status: Int, newState: Int) {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
                 attempt = 0
-                Log.i(TAG, "Connected, discovering services")
+                // 100-200 ms interval instead of the default 30-50 ms: the bridge carries a handful of
+                // frames every 15 minutes, so latency does not matter and the radio power does.
+                val asked = connection.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_LOW_POWER)
+                Log.i(TAG, "Connected, low-power interval requested=$asked, discovering services")
                 connection.discoverServices()
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 Log.i(TAG, "Disconnected (status $status)")

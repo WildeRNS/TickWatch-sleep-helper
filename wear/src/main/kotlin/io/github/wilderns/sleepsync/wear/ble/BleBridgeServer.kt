@@ -1,6 +1,7 @@
 package io.github.wilderns.sleepsync.wear.ble
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCharacteristic
@@ -112,21 +113,8 @@ class BleBridgeServer private constructor(context: Context) {
             gattServer = server
         }.onFailure { Log.w(TAG, "Cannot open the GATT server", it) }
 
-        runCatching {
-            advertiser = adapter.bluetoothLeAdvertiser
-            advertiser?.startAdvertising(
-                AdvertiseSettings.Builder()
-                    .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_POWER)
-                    .setConnectable(true)
-                    .setTimeout(0)
-                    .build(),
-                AdvertiseData.Builder()
-                    .addServiceUuid(ParcelUuid(UUID.fromString(BleIds.SERVICE)))
-                    .setIncludeDeviceName(false)
-                    .build(),
-                advertiseCallback,
-            )
-        }.onFailure { Log.w(TAG, "Cannot advertise", it) }
+        advertiser = adapter.bluetoothLeAdvertiser
+        startAdvertising()
         Log.i(TAG, "Bridge started, ${outbox.pendingCount()} message(s) waiting")
     }
 
@@ -169,6 +157,26 @@ class BleBridgeServer private constructor(context: Context) {
         central = null
     }
 
+    /** Starts advertising unless the phone is already connected; safe to call more than once. */
+    @SuppressLint("MissingPermission")
+    private fun startAdvertising() {
+        if (central != null) return
+        runCatching {
+            advertiser?.startAdvertising(
+                AdvertiseSettings.Builder()
+                    .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_POWER)
+                    .setConnectable(true)
+                    .setTimeout(0)
+                    .build(),
+                AdvertiseData.Builder()
+                    .addServiceUuid(ParcelUuid(UUID.fromString(BleIds.SERVICE)))
+                    .setIncludeDeviceName(false)
+                    .build(),
+                advertiseCallback,
+            )
+        }.onFailure { Log.w(TAG, "Cannot advertise", it) }
+    }
+
     private val advertiseCallback = object : AdvertiseCallback() {
         override fun onStartSuccess(settingsInEffect: AdvertiseSettings) {
             Log.i(TAG, "Advertising as bridge peripheral")
@@ -186,13 +194,19 @@ class BleBridgeServer private constructor(context: Context) {
                 central = device
                 reassembler.reset()
                 sent.clear()
+                // Advertising costs power for nothing while the link is up, and the default 30-50 ms
+                // connection interval is far more than a handful of frames every 15 minutes needs.
+                runCatching { advertiser?.stopAdvertising(advertiseCallback) }
+                // Connection parameters belong to the central: BluetoothGattServer has no
+                // requestConnectionPriority, the phone asks for the low-power interval on connect.
                 Log.i(TAG, "Phone connected, flushing the outbox")
                 flush()
             } else if (newState == BluetoothGatt.STATE_DISCONNECTED) {
                 if (central?.address == device.address) central = null
                 sent.clear()
                 reassembler.reset()
-                Log.i(TAG, "Phone disconnected")
+                startAdvertising()
+                Log.i(TAG, "Phone disconnected, advertising again")
             }
         }
 
