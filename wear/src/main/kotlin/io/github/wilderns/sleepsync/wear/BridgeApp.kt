@@ -13,8 +13,16 @@ import io.github.wilderns.sleepsync.shared.ble.BridgeMessage
 import io.github.wilderns.sleepsync.shared.ble.QuietControl
 import io.github.wilderns.sleepsync.shared.ble.QuietSync
 import io.github.wilderns.sleepsync.shared.ble.QuietSnapshot
+import io.github.wilderns.sleepsync.shared.ble.ScheduleStamp
 import io.github.wilderns.sleepsync.wear.ble.BleBridgeServer
+import io.github.wilderns.sleepsync.wear.schedule.ChargingState
+import io.github.wilderns.sleepsync.wear.schedule.ScheduleCoordinator
 import io.github.wilderns.sleepsync.wear.sleep.SleepTrackingService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * Brings the BLE bridge up as soon as the watch process exists: the boot receiver, the schedule alarm
@@ -27,6 +35,8 @@ import io.github.wilderns.sleepsync.wear.sleep.SleepTrackingService
 class BridgeApp : Application() {
 
     private var quietReceiver: BroadcastReceiver? = null
+    private var powerReceiver: BroadcastReceiver? = null
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     @Volatile
     private var lastSentQuiet: String? = null
@@ -48,9 +58,12 @@ class BridgeApp : Application() {
             )
             sendQuiet(readQuietKey())
             resendLiveState()
+            sendSchedule()
         }
         server.start()
         registerQuietReceiver()
+        registerPowerReceiver()
+        startStatusRefresh()
     }
 
     /**
@@ -79,6 +92,7 @@ class BridgeApp : Application() {
                     atUtcMs = System.currentTimeMillis(),
                     // The charge has certainly moved since the snapshot was taken.
                     batteryPercent = BatteryLevel.percent(this),
+                    charging = ChargingState.isCharging(this),
                 ),
         )
     }
@@ -104,6 +118,19 @@ class BridgeApp : Application() {
                 lastSentQuiet = readQuietKey()
             }
 
+            is BridgeMessage.Schedule -> {
+                if (message.origin == BridgeMessage.ORIGIN_WATCH) return
+                val local = ScheduleStamp.changedAt(this)
+                if (!ScheduleStamp.shouldApply(local, message.atUtcMs)) {
+                    Log.i(TAG, "Ignoring an older schedule from the phone")
+                    return
+                }
+                ScheduleStamp.mark(this, message.atUtcMs)
+                ScheduleCoordinator(this).apply(message.schedule)
+                TrackingState.schedule.value = message.schedule
+                Log.i(TAG, "Schedule applied from the phone: ${message.schedule.startLabel}-${message.schedule.endLabel}")
+            }
+
             is BridgeMessage.WakeRequest -> {
                 // The phone's notification button: the watch owns the night, so ending it happens here.
                 if (!TrackingState.running.value) {
@@ -118,6 +145,62 @@ class BridgeApp : Application() {
             }
 
             else -> Unit
+        }
+    }
+
+    /**
+     * Tells the phone what the schedule is now.
+     *
+     * The stamp is the last local edit, so the other side can tell a fresh choice from a stale copy it
+     * already has.
+     */
+    fun sendSchedule() {
+        val schedule = ScheduleCoordinator(this).current()
+        BleBridgeServer.get(this).send(
+            BridgeMessage.Schedule(
+                schedule = schedule,
+                atUtcMs = ScheduleStamp.changedAt(this),
+                origin = BridgeMessage.ORIGIN_WATCH,
+            ),
+        )
+    }
+
+    /**
+     * Charge level changes while the watch sits idle on the charger, and no service is running then to
+     * publish it, so plugging in or out refreshes the phone's status line immediately.
+     */
+    private fun registerPowerReceiver() {
+        if (powerReceiver != null) return
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(Intent.ACTION_POWER_DISCONNECTED)
+            addAction(Intent.ACTION_BATTERY_CHANGED)
+        }
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (intent.action == Intent.ACTION_BATTERY_CHANGED) return
+                Log.i(TAG, "Power state changed: ${intent.action}")
+                resendLiveState()
+            }
+        }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+            } else {
+                registerReceiver(receiver, filter)
+            }
+            powerReceiver = receiver
+        }.onFailure { Log.w(TAG, "Cannot watch the power state", it) }
+    }
+
+    /** A slow refresh keeps the charge and charging flag honest while no session is running. */
+    private fun startStatusRefresh() {
+        scope.launch {
+            while (true) {
+                delay(STATUS_REFRESH_MS)
+                if (!BleBridgeServer.get(this@BridgeApp).hasPeer) continue
+                resendLiveState()
+            }
         }
     }
 
@@ -167,5 +250,6 @@ class BridgeApp : Application() {
 
     private companion object {
         const val TAG = "QuietControl"
+        const val STATUS_REFRESH_MS = 15 * 60_000L
     }
 }

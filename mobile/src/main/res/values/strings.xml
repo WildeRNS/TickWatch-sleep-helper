@@ -42,8 +42,10 @@
     <string name="bridge_sync_hint">Changes made on either device are applied to the other. Turning this off leaves the current modes as they are.</string>
     <string name="bridge_switch_rich">Detailed status in the notification</string>
     <string name="bridge_switch_rich_hint">Battery, link and sleep state in one line, plus the “I’m awake” button while a night runs</string>
-    <string name="bridge_status_line">🔋 %1$s  ·  %2$s  ·  %3$s</string>
-    <string name="bridge_status_battery_unknown">—</string>
+    <string name="bridge_status_line">%1$s  ·  %2$s  ·  %3$s</string>
+    <string name="bridge_status_battery">🔋 %1$s</string>
+    <string name="bridge_status_battery_charging">⚡ %1$s</string>
+    <string name="bridge_status_battery_unknown">🔋 —</string>
     <string name="bridge_status_synced">🔗 Synced</string>
     <string name="bridge_status_link_only">🔗 Linked, sync off</string>
     <string name="bridge_status_no_link">📴 No link</string>

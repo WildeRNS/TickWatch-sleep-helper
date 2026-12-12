@@ -1,5 +1,6 @@
 package io.github.wilderns.sleepsync.shared.ble
 
+import io.github.wilderns.sleepsync.shared.SleepSchedule
 import kotlin.random.Random
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -115,11 +116,36 @@ class BleProtocolTest {
             BridgeMessage.Quiet(dnd = true, ringerMode = 1, atUtcMs = 3L, origin = BridgeMessage.ORIGIN_PHONE),
             BridgeMessage.Ack(99),
             BridgeMessage.WakeRequest(atUtcMs = 42L),
+            BridgeMessage.Schedule(
+                schedule = SleepSchedule(startMinuteOfDay = 1260, endMinuteOfDay = 480, dndWhileSleeping = true),
+                atUtcMs = 77L,
+                origin = BridgeMessage.ORIGIN_PHONE,
+            ),
         )
         for (message in messages) {
             val decoded = BridgeMessage.decode(BridgeMessage.encode(message))
             assertEquals(message, decoded)
         }
+    }
+
+    @Test
+    fun `a mirrored schedule keeps its window and stamp`() {
+        val schedule = SleepSchedule(
+            enabled = true,
+            startMinuteOfDay = 1290,
+            endMinuteOfDay = 500,
+            silentModeEnabled = true,
+            silentStartMinuteOfDay = 1200,
+            silentEndMinuteOfDay = 540,
+        )
+        val decoded = BridgeMessage.decode(
+            BridgeMessage.encode(
+                BridgeMessage.Schedule(schedule, atUtcMs = 1234L, origin = BridgeMessage.ORIGIN_WATCH),
+            ),
+        ) as BridgeMessage.Schedule
+        assertEquals(schedule, decoded.schedule)
+        assertEquals(1234L, decoded.atUtcMs)
+        assertEquals(BridgeMessage.ORIGIN_WATCH, decoded.origin)
     }
 
     @Test

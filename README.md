@@ -211,7 +211,7 @@ not need Wi-Fi on, and a night is stored even if the watch never sees a network.
   alarm firing is its own allowlist) and a `BOOT_COMPLETED` receiver re-arms it, so a reboot or a kill
   costs minutes, not a night.
 - The bridge notification is a status line while the **Detailed status** switch is on: one row with
-  `🔋 83% · 🔗 Synced · ⏸ Idle`, where the link reads "Synced" only when the link is up *and* the
+  `🔋 83% · 🔗 Synced · ⏸ Idle` (or `⚡ 98% · …` while the watch charges), where the link reads "Synced" only when the link is up *and* the
   quiet-sync switch is on ("Linked, sync off" otherwise, "No link" when the watch is away). The
   watch's charge comes over the bridge in every `State`; the phone has no other way to read it. While
   a session runs, the notification also carries an **I'm awake** action that asks the watch to finish
@@ -220,6 +220,11 @@ not need Wi-Fi on, and a night is stored even if the watch never sees a network.
   description.
 - Sleep history on the phone is deletable: a per-record bin icon and a **Clear all history** button,
   each behind a confirmation dialog that names what disappears.
+- The schedule travels the bridge in both directions (`BridgeMessage.Schedule`): an edit on the phone
+  reaches the watch and the other way round, without either side overwriting the other for no reason.
+  The newer edit wins: a copy is applied only when its stamp is not older than the local one
+  (`ScheduleStamp.shouldApply`), so the two devices cannot bounce one value back and forth. On start
+  both sides send their copy and the fresher stamp decides.
 - Permissions: `BLUETOOTH_ADVERTISE` + `BLUETOOTH_CONNECT` on the watch, `BLUETOOTH_SCAN` +
   `BLUETOOTH_CONNECT` on the phone, granted once with `adb shell pm grant <package> <permission>`;
   `ACCESS_NOTIFICATION_POLICY` (DND access) is still needed on both sides to apply a remote state.
@@ -382,6 +387,9 @@ from the watch itself rather than from an adb-polluted window.
 | Stale state after a watch restart | the phone kept showing "tracking" for a session that had ended; the bridge now re-publishes the live truth on connect, and the row flipped to `⏸` with a fresh `🔋 83%` |
 | Notification wake action | the action intent reached the service (`Asked the watch to finish the session`), the queued `WakeRequest` was delivered on reconnect and the watch logged `Wake requested, but no session is running` — correct, the watch was charging |
 | Delete one record | trash icon → `Delete this record?` → Cancel kept 8 records, Delete left 7 |
+| Charging icon | watch on the charger → `⚡ 98% · 🔗 Synced · ⏸ Idle`; off the charger it returned to `🔋` |
+| Schedule over the bridge, watch → phone | `Schedule applied from the watch: 21:00-08:00` on the phone, `sleep_schedule_cache.xml` updated in the same second |
+| Schedule over the bridge, phone → watch | phone `Sent the phone schedule: 21:00-08:00`, watch `Ignoring an older schedule from the phone` (its own stamp was fresher); the rule lives in `ScheduleStamp.shouldApply` with four unit tests |
 | Clear all history | `Delete every sleep record?` with the count → Cancel kept 7, Delete left 0 (`Cleared the sleep history: 7 record(s)`); the file was then restored from a host copy and the list came back with 8 |
 
 ## Known defects fixed during verification

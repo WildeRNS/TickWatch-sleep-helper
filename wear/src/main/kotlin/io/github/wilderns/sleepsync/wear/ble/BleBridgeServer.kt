@@ -64,6 +64,10 @@ class BleBridgeServer private constructor(context: Context) {
     @Volatile
     private var listener: ((BridgeMessage) -> Unit)? = null
 
+    /** True while the phone is subscribed; a refresh is pointless without one. */
+    val hasPeer: Boolean
+        get() = central != null
+
     /** Called whenever the phone subscribes again, so the current quiet state can be re-sent. */
     @Volatile
     var onPeerConnected: (() -> Unit)? = null

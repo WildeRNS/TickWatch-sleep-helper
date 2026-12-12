@@ -32,6 +32,8 @@ data class LiveSleepState(
     val updatedAtUtcMs: Long,
     /** Watch charge level as the watch reported it; null when the source cannot provide one. */
     val batteryPercent: Int? = null,
+    /** True while the watch sits on the charger; tracking is blocked in that state. */
+    val charging: Boolean = false,
 )
 
 /**

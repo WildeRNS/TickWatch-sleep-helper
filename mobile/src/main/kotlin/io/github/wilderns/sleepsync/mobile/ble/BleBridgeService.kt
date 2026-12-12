@@ -16,6 +16,7 @@ import android.util.Log
 import io.github.wilderns.sleepsync.mobile.MainActivity
 import io.github.wilderns.sleepsync.mobile.R
 import io.github.wilderns.sleepsync.mobile.data.BridgeUiPrefs
+import io.github.wilderns.sleepsync.mobile.data.SettingsRepository
 import io.github.wilderns.sleepsync.mobile.data.LiveStateRepository
 import io.github.wilderns.sleepsync.mobile.data.SleepRepository
 import io.github.wilderns.sleepsync.mobile.ha.HomeAssistantPublisher
@@ -24,6 +25,7 @@ import io.github.wilderns.sleepsync.shared.ble.BridgeJson
 import io.github.wilderns.sleepsync.shared.ble.BridgeMessage
 import io.github.wilderns.sleepsync.shared.ble.QuietControl
 import io.github.wilderns.sleepsync.shared.ble.QuietSnapshot
+import io.github.wilderns.sleepsync.shared.ble.ScheduleStamp
 import io.github.wilderns.sleepsync.shared.ble.QuietSync
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -85,10 +87,24 @@ class BleBridgeService : Service() {
                 ),
             )
             sendQuiet()
+            sendSchedule()
         }
         client.start()
         registerQuietReceiver()
         Log.i(TAG, "Bridge service started")
+    }
+
+    /** Tells the watch what the schedule is now, with the stamp of the last edit made here. */
+    private fun sendSchedule() {
+        val schedule = SettingsRepository.get(this).schedule.value
+        BleBridgeClient.get(this).send(
+            BridgeMessage.Schedule(
+                schedule = schedule,
+                atUtcMs = ScheduleStamp.changedAt(this),
+                origin = BridgeMessage.ORIGIN_PHONE,
+            ),
+        )
+        Log.i(TAG, "Sent the phone schedule: ${schedule.startLabel}-${schedule.endLabel}")
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -143,6 +159,7 @@ class BleBridgeService : Service() {
                     asleepSinceUtcMs = message.sinceUtcMs,
                     updatedAtUtcMs = message.atUtcMs.takeIf { it > 0 } ?: System.currentTimeMillis(),
                     batteryPercent = message.batteryPercent,
+                    charging = message.charging,
                 )
                 if (!message.sessionRunning && wakeRequested) {
                     // The watch confirmed: the button must not stay in its "finishing" state.
@@ -182,6 +199,21 @@ class BleBridgeService : Service() {
                 val applied = QuietSync.applyRemote(this, message.syncQuiet, message.atUtcMs)
                 lastSentQuiet = null
                 Log.i(TAG, "Watch set quiet sync to ${message.syncQuiet} applied=$applied")
+            }
+
+            is BridgeMessage.Schedule -> {
+                if (message.origin == BridgeMessage.ORIGIN_PHONE) {
+                    Log.i(TAG, "Ignoring our own schedule echo")
+                    return
+                }
+                val local = ScheduleStamp.changedAt(this)
+                if (!ScheduleStamp.shouldApply(local, message.atUtcMs)) {
+                    Log.i(TAG, "Ignoring an older schedule from the watch")
+                    return
+                }
+                ScheduleStamp.mark(this, message.atUtcMs)
+                SettingsRepository.get(this).onRemoteState(message.schedule)
+                Log.i(TAG, "Schedule applied from the watch: ${message.schedule.startLabel}-${message.schedule.endLabel}")
             }
 
             is BridgeMessage.Ack -> Unit
@@ -277,8 +309,13 @@ class BleBridgeService : Service() {
     private fun statusText(input: NotificationInput): String {
         if (!input.rich) return getString(R.string.bridge_text)
         if (wakeRequested) return getString(R.string.bridge_status_waking)
-        val battery = input.live?.batteryPercent?.let { "$it%" }
-            ?: getString(R.string.bridge_status_battery_unknown)
+        // A charging watch shows a different icon: "on the charger" is the one state that also explains
+        // why tracking is not running.
+        val battery = when {
+            input.live?.batteryPercent == null -> getString(R.string.bridge_status_battery_unknown)
+            input.live.charging -> getString(R.string.bridge_status_battery_charging, "${input.live.batteryPercent}%")
+            else -> getString(R.string.bridge_status_battery, "${input.live.batteryPercent}%")
+        }
         val link = when {
             !input.linked -> getString(R.string.bridge_status_no_link)
             input.sync -> getString(R.string.bridge_status_synced)

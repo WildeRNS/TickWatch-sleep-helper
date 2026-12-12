@@ -1,5 +1,6 @@
 package io.github.wilderns.sleepsync.shared.ble
 
+import io.github.wilderns.sleepsync.shared.SleepSchedule
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -55,6 +56,8 @@ sealed interface BridgeMessage {
         val atUtcMs: Long = 0L,
         /** The watch's own charge level, so the phone can show it without its own battery query. */
         val batteryPercent: Int? = null,
+        /** Charging right now: the phone shows a different icon, and tracking is blocked anyway. */
+        val charging: Boolean = false,
     ) : BridgeMessage
 
     /** One finished (or partial) night, as the JSON of a `SleepSession`. */
@@ -77,6 +80,20 @@ sealed interface BridgeMessage {
     @SerialName("settings")
     data class Settings(
         val syncQuiet: Boolean,
+        val atUtcMs: Long = 0L,
+        val origin: String,
+    ) : BridgeMessage
+
+    /**
+     * The auto tracking schedule, mirrored so a change on either device reaches the other.
+     *
+     * [atUtcMs] is when the wearer last edited it on [origin]: the Data Layer used to be the only path,
+     * so a phone without a Wear OS companion could never move the window. The newer edit wins.
+     */
+    @Serializable
+    @SerialName("schedule")
+    data class Schedule(
+        val schedule: SleepSchedule,
         val atUtcMs: Long = 0L,
         val origin: String,
     ) : BridgeMessage

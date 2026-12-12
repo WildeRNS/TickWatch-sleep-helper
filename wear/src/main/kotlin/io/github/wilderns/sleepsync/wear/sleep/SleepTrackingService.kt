@@ -381,7 +381,8 @@ class SleepTrackingService : LifecycleService() {
         val asleep = activeDetector?.asleep == true
         val since = activeDetector?.asleepSinceMs
         val battery = BatteryLevel.percent(this)
-        val key = listOf(running, asleep, since, battery)
+        val charging = ChargingState.isCharging(this)
+        val key = listOf(running, asleep, since, battery, charging)
         if (key == lastLiveStateKey) return
         lastLiveStateKey = key
         val state = LiveSleepState(
@@ -391,6 +392,7 @@ class SleepTrackingService : LifecycleService() {
             asleepSinceUtcMs = since,
             updatedAtUtcMs = System.currentTimeMillis(),
             batteryPercent = battery,
+            charging = charging,
         )
         // The BLE bridge is the primary path: the watch has no internet of its own any more.
         val bridgeState = BridgeMessage.State(
@@ -400,6 +402,7 @@ class SleepTrackingService : LifecycleService() {
             sessionRunning = running,
             atUtcMs = state.updatedAtUtcMs,
             batteryPercent = battery,
+            charging = charging,
         )
         // Remembered so a reconnect can replay it: a snapshot sent while the phone was away would
         // otherwise be lost, and the phone's live card stayed a day old because of exactly that.

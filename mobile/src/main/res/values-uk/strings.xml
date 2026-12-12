@@ -42,8 +42,10 @@
     <string name="bridge_sync_hint">Зміни на будь-якому пристрої застосовуються на іншому. Якщо вимкнути, поточні режими лишаться як є.</string>
     <string name="bridge_switch_rich">Детальний статус у сповіщенні</string>
     <string name="bridge_switch_rich_hint">Батарея, зв’язок і стан сну одним рядком, плюс кнопка «Я проснувся», поки йде ніч</string>
-    <string name="bridge_status_line">🔋 %1$s  ·  %2$s  ·  %3$s</string>
-    <string name="bridge_status_battery_unknown">—</string>
+    <string name="bridge_status_line">%1$s  ·  %2$s  ·  %3$s</string>
+    <string name="bridge_status_battery">🔋 %1$s</string>
+    <string name="bridge_status_battery_charging">⚡ %1$s</string>
+    <string name="bridge_status_battery_unknown">🔋 —</string>
     <string name="bridge_status_synced">🔗 Синхронізовано</string>
     <string name="bridge_status_link_only">🔗 Зв’язок, синх. вимк.</string>
     <string name="bridge_status_no_link">📴 Немає зв’язку</string>

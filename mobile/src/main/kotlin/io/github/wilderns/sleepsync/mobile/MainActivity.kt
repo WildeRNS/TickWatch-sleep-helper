@@ -60,6 +60,7 @@ import io.github.wilderns.sleepsync.mobile.ble.BleBridgeClient
 import io.github.wilderns.sleepsync.mobile.data.SleepRepository
 import io.github.wilderns.sleepsync.shared.ble.BridgeMessage
 import io.github.wilderns.sleepsync.shared.ble.QuietSync
+import io.github.wilderns.sleepsync.shared.ble.ScheduleStamp
 import io.github.wilderns.sleepsync.shared.SleepSchedule
 import io.github.wilderns.sleepsync.shared.SleepSession
 import io.github.wilderns.sleepsync.shared.SleepStage
@@ -118,6 +119,13 @@ fun MobileApp() {
     fun persist(updated: SleepSchedule) {
         settings.updateLocal(updated)
         scope.launch { settings.push() }
+        // A phone without a Wear OS companion cannot reach the watch through the Data Layer at all, so
+        // the bridge carries the same edit; the stamp lets the watch tell it from a stale copy.
+        val at = System.currentTimeMillis()
+        ScheduleStamp.mark(context, at)
+        BleBridgeClient.get(context).send(
+            BridgeMessage.Schedule(schedule = updated, atUtcMs = at, origin = BridgeMessage.ORIGIN_PHONE),
+        )
     }
 
     LaunchedEffect(Unit) {
