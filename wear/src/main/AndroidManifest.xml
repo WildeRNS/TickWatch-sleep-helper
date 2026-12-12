@@ -77,11 +77,6 @@
             </intent-filter>
         </service>
 
-        <activity
-            android:name=".DebugActivity"
-            android:exported="true"
-            android:theme="@android:style/Theme.NoDisplay" />
-
         <!-- Retries a sleep state that never reached Home Assistant: no Wi-Fi at the moment, no loss. -->
         <receiver
             android:name=".ha.HaRetryReceiver"

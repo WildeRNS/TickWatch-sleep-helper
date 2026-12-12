@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Debug-only entry points. Merged into debug builds only, so a release APK has no component that
+     can publish Home Assistant states or inject motion on behalf of the wearer. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <application>
+        <activity
+            android:name=".DebugActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.NoDisplay"
+            tools:ignore="ExportedActivity" />
+    </application>
+
+</manifest>

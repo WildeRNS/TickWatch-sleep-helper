@@ -46,9 +46,25 @@ class BridgeApp : Application() {
                 ),
             )
             sendQuiet(readQuietKey())
+            resendLiveState()
         }
         server.start()
         registerQuietReceiver()
+    }
+
+    /**
+     * Replays the current live state after a reconnect.
+     *
+     * The live state is a snapshot, so it is never queued on disk; without this replay a state
+     * published while the phone was away never reached it, and the phone's live card kept showing the
+     * previous night.
+     */
+    private fun resendLiveState() {
+        val state = TrackingState.liveBridgeState.value ?: return
+        val minutes = state.sinceUtcMs
+            ?.let { ((System.currentTimeMillis() - it) / 60_000L).toInt() }
+            ?: 0
+        BleBridgeServer.get(this).send(state.copy(minutes = minutes, atUtcMs = System.currentTimeMillis()))
     }
 
     private fun onMessage(message: BridgeMessage) {

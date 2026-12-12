@@ -34,6 +34,12 @@ Two apps in one Gradle project:
    | 3 minutes of continuous movement | awake again; shorter stirrings do not split the night |
    | a slice without samples (doze, sensor hiccup) | counts as quiet — an unmoving watch is not evidence of being awake |
 
+   Two independent wake signals feed the same conclusion: significant-motion events from the sensor hub
+   and the vendor's own sleep sensor reporting the awake state. A single trigger is only a stir — the
+   night continues; either two triggers or about 10 minutes of continuous movement, whichever comes
+   first, finishes the session. Once a confirmed night ends, auto start stays down for 20 minutes
+   instead of restarting a second later, so turning over does not open a second session.
+
    Stages are deliberately not reported: wrist accelerometer data cannot honestly support them, and
    "did I sleep, and for how long" is the question the app answers.
 4. After **Stop**, a `SleepSession` is built (start/end, detected sleep bounds, total sleep time,
@@ -198,6 +204,12 @@ not need Wi-Fi on, and a night is stored even if the watch never sees a network.
   a disconnect callback and would stay non-advertising, so every 60 s the real
   `getConnectedDevices(GATT_SERVER)` list is compared with the remembered central and advertising
   resumes when the link exists only in memory.
+- The phone side cannot rely on being launched by the UI: Android 12+ refuses to start a foreground
+  service from a background process start (`ForegroundServiceStartNotAllowedException`, seen live when
+  the phone process was created by the boot/home cycle), and the bridge then simply never runs while
+  the watch advertises to nobody. A self-rescheduling 15-minute alarm carries the start instead (an
+  alarm firing is its own allowlist) and a `BOOT_COMPLETED` receiver re-arms it, so a reboot or a kill
+  costs minutes, not a night.
 - Permissions: `BLUETOOTH_ADVERTISE` + `BLUETOOTH_CONNECT` on the watch, `BLUETOOTH_SCAN` +
   `BLUETOOTH_CONNECT` on the phone, granted once with `adb shell pm grant <package> <permission>`;
   `ACCESS_NOTIFICATION_POLICY` (DND access) is still needed on both sides to apply a remote state.
@@ -344,7 +356,31 @@ they cover (scheduling, charging, delivery, ringer). A full night on the current
 measurement: `sleep_trace.txt` records the battery every 30 minutes, so the overnight number comes
 from the watch itself rather than from an adb-polluted window.
 
+## Verified on real devices (2026-12-12)
+
+| What | Result |
+|---|---|
+| Alarm auto start | window opened 07:30 → `07:31:17 Tracking started (auto=true), accelerometer=true, heartRate=true`, `battery=37%` in the trace |
+| Sleep confirmed without a full sample stream | `08:12:05 detected asleep=true`, `asleep so far 480s`, heartbeat `epochs=17` |
+| One stir does not end the night | injected trigger `08:13:59` → no state change, service still foreground |
+| Second trigger finishes the session | `08:15:49 sleep finished by wake-up, slept 13 min` → `stop reason=сон завершено`; DND restored |
+| Cooldown instead of an instant restart | scheduler logged `Auto start in 19 min after a wake-up`, `ALARM_START origWhen=08:55:24` while the clock was `08:36:41`, and **no** new session started |
+| Live state reaches the phone | `BleBridge: Watch state: asleep=false minutes=0` on connect and on session start; phone `live_state.xml` updated in the same minute |
+| Phone bridge start denial | `ForegroundServiceStartNotAllowedException: startForegroundService() not allowed … BleBridgeService` → fixed with the alarm keep-alive + `BOOT_COMPLETED` receiver |
+| Schedule restored after the test | `Next start in 744 min`, `sleep_schedule.xml` = 21:00→08:00, silent 21:00→09:00, no session running |
+
 ## Known defects fixed during verification
+
+- **A finished night restarted five seconds later.** The wake-up path called
+  `scheduleRecheck()`, but the schedule decision itself was taken again immediately (a service start, a
+  heartbeat, the UI) and the window was still open, so a brand-new session began at `08:15:55` — six
+  seconds after the previous one ended. A finish now writes a cooldown (`StopState.suppressAutoStartUntil`,
+  20 minutes) that the scheduler honours before it considers a start, and the cooldown, unlike the
+  manual-stop marker, does not block the rest of the window.
+- **The phone bridge never ran when its process was created in the background.** Android 12+ refuses a
+  foreground-service start from a background process start, and nothing on the phone retried, so the
+  watch advertised to nobody and a night stayed in its outbox. The bridge is now re-armed by a
+  self-rescheduling 15-minute alarm and by `BOOT_COMPLETED`.
 
 - **"Grant DND access" button did nothing.** `Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS` has
   no handler on Wear OS, the `ActivityNotFoundException` was swallowed by `runCatching`, and the

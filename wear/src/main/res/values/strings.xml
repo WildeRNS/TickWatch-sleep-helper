@@ -12,6 +12,7 @@
     <string name="status_sent">Sent</string>
     <string name="status_queued">Queued — will retry later</string>
     <string name="status_stopped">Stopped</string>
+    <string name="status_recheck_in">Sleep ended; checking again in %1$d min</string>
     <string name="status_manual_stop">Stopped by hand — auto start resumes at %1$s</string>
     <string name="status_permissions_granted">Permissions granted</string>
     <string name="status_permissions_missing">BODY_SENSORS is required for heart rate</string>

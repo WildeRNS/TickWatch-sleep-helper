@@ -66,11 +66,19 @@ class SleepScheduler(private val context: Context) {
                 val stoppedAt = stopState.manualStopAtMs()
                 val sinceStartMs = ScheduleWindow.minutesSinceWindowStart(schedule, nowMinute) * MINUTE_MS
                 val stoppedThisWindow = stoppedAt != null && stoppedAt >= System.currentTimeMillis() - sinceStartMs
+                val cooldownUntil = stopState.cooldownUntilMs()
                 if (stoppedThisWindow) {
                     // The user stopped it on purpose: do not resurrect the session until the window ends.
                     Log.i(TAG, "Auto start suppressed: stopped manually in this window")
                     TrackingState.status.value =
                         context.getString(R.string.status_manual_stop, schedule.startLabel)
+                } else if (cooldownUntil != null) {
+                    // A detected wake-up ended the last session: look again later instead of starting now.
+                    val waitMinutes = ((cooldownUntil - System.currentTimeMillis()) / MINUTE_MS)
+                        .toInt().coerceAtLeast(1)
+                    scheduleAlarm(ACTION_ALARM_START, RC_START, waitMinutes)
+                    Log.i(TAG, "Auto start in $waitMinutes min after a wake-up")
+                    TrackingState.status.value = context.getString(R.string.status_recheck_in, waitMinutes)
                 } else {
                     // Starting "now" through an alarm is what grants the foreground-service exemption.
                     scheduleAlarm(ACTION_ALARM_START, RC_START, 0)

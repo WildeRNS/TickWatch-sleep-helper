@@ -34,6 +34,9 @@ data class Epoch(
  *    is the beginning of that quiet stretch (not the moment the threshold was crossed);
  *  - [RESTLESS_TO_WAKE_MS] of continuous restless slices ends it; shorter stirrings do not, so a
  *    change of position does not split the night;
+ *  - a hardware motion trigger is a hint, not a verdict: [WAKE_TRIGGERS_TO_CONFIRM] triggers within
+ *    [WAKE_TRIGGER_WINDOW_MS] (or [VENDOR_AWAKE_TO_WAKE_MS] of the firmware's own awake code) end it,
+ *    a single stir does not — one turning-over at 22:03 once ended a whole night;
  *  - a slice without samples (doze, sensor hiccup) counts as quiet: an unmoving watch is not
  *    evidence of being awake.
  *
@@ -61,6 +64,12 @@ class SleepDetector(
     private var quietRunStartMs: Long? = null
     private var restlessRunMs = 0L
     private var restlessRunStartMs: Long? = null
+
+    /** Timestamps of motion triggers that arrived while sleep was confirmed. */
+    private val wakeTriggers = ArrayDeque<Long>()
+
+    /** When the firmware first reported its own "awake" code, cleared as soon as it stops saying so. */
+    private var vendorAwakeSinceMs: Long? = null
 
     /** Current verdict: true once sleep is confirmed, false once waking is confirmed. */
     var asleep: Boolean = false
@@ -123,21 +132,46 @@ class SleepDetector(
     }
 
     /**
-     * Ends a confirmed sleep on a hardware motion trigger.
+     * Records a hardware motion trigger — the significant-motion event the collector uses to keep the
+     * accelerometer off — and decides whether it ends the night.
      *
-     * The trigger arrives as isolated events minutes apart (29 of them in ten hours on a real
-     * night), so requiring [RESTLESS_TO_WAKE_MS] of *consecutive* restless slices meant a real
-     * morning wake-up — 07:04 and 07:11 on the watch — never ended the night. Significant motion is
-     * already the platform's own filter for "this person moved properly", so one while asleep is a
-     * wake; a single stir before sleep is confirmed still only marks a restless slice.
+     * A trigger is a hint, not a verdict. One turning-over at 22:03 while falling asleep ended a whole
+     * night in real use, while a genuine morning wake-up on the same watch produced two triggers six
+     * minutes apart (07:04 and 07:11). So sleep ends only when [WAKE_TRIGGERS_TO_CONFIRM] triggers land
+     * within [WAKE_TRIGGER_WINDOW_MS]; anything less is just a restless slice.
      */
-    fun markAwake(timestampMs: Long) {
+    fun triggerMotion(timestampMs: Long) {
         markRestless(timestampMs)
+        if (!asleep) return
+        wakeTriggers.addLast(timestampMs)
+        while (wakeTriggers.size > 1 && timestampMs - wakeTriggers.first() > WAKE_TRIGGER_WINDOW_MS) {
+            wakeTriggers.removeFirst()
+        }
+        if (wakeTriggers.size >= WAKE_TRIGGERS_TO_CONFIRM) confirmWake(timestampMs)
+    }
+
+    /**
+     * Feeds the firmware's own sleep-sensor verdict in: `true` for its awake code, `false` for
+     * anything else. Sleep ends when that verdict holds for [VENDOR_AWAKE_TO_WAKE_MS], which [poll]
+     * evaluates as time passes — the sensor only speaks on change, so the check cannot happen here.
+     */
+    fun noteVendorState(awake: Boolean, timestampMs: Long) {
+        if (!awake) {
+            vendorAwakeSinceMs = null
+            return
+        }
+        if (vendorAwakeSinceMs == null) vendorAwakeSinceMs = timestampMs
+    }
+
+    /** Ends a confirmed sleep at [timestampMs], keeping the sleep time accumulated so far. */
+    private fun confirmWake(timestampMs: Long) {
         if (!asleep) return
         asleep = false
         asleepUntilMs = timestampMs
         restlessRunMs = 0
         restlessRunStartMs = null
+        wakeTriggers.clear()
+        vendorAwakeSinceMs = null
     }
 
     fun addPulse(timestampMs: Long, bpm: Int) {
@@ -151,6 +185,8 @@ class SleepDetector(
     fun poll(nowMs: Long) {
         if (originMs < 0) return
         advanceTo((nowMs - originMs) / epochMs)
+        val awakeSince = vendorAwakeSinceMs ?: return
+        if (asleep && nowMs - awakeSince >= VENDOR_AWAKE_TO_WAKE_MS) confirmWake(nowMs)
     }
 
     fun motionCount(): Int = motionSamples.size
@@ -180,6 +216,8 @@ class SleepDetector(
         asleepSinceMs = null
         asleepUntilMs = null
         asleepTotalMs = 0
+        wakeTriggers.clear()
+        vendorAwakeSinceMs = null
     }
 
     fun buildSession(sessionId: String, startMs: Long, endMs: Long): SleepSession {
@@ -269,6 +307,10 @@ class SleepDetector(
         if (!asleep && quietRunMs >= QUIET_TO_SLEEP_MS) {
             asleep = true
             asleepSinceMs = quietRunStartMs
+            // A new sleep starts with a clean slate: triggers and vendor codes from the previous
+            // stretch must not count towards ending this one.
+            wakeTriggers.clear()
+            vendorAwakeSinceMs = null
         }
         if (asleep) {
             asleepTotalMs += epoch.durationMs
@@ -298,5 +340,14 @@ class SleepDetector(
 
         /** Continuous restless time that confirms the person is awake again. */
         const val RESTLESS_TO_WAKE_MS = 3 * 60_000L
+
+        /** Motion triggers that confirm a wake-up, counted within [WAKE_TRIGGER_WINDOW_MS]. */
+        const val WAKE_TRIGGERS_TO_CONFIRM = 2
+
+        /** How far apart two triggers may be and still describe one wake-up. */
+        const val WAKE_TRIGGER_WINDOW_MS = 15 * 60_000L
+
+        /** How long the firmware's awake code must hold before it ends the night. */
+        const val VENDOR_AWAKE_TO_WAKE_MS = 10 * 60_000L
     }
 }

@@ -33,6 +33,10 @@ class BridgeOutbox(private val prefs: SharedPreferences) {
     fun add(message: BridgeMessage, keep: Boolean = true): Int {
         val id = nextId()
         if (!keep) {
+            // A snapshot supersedes the previous one of its own type: the current state is re-sent on
+            // every reconnect anyway, and keeping each heartbeat's copy left a queue that reported
+            // dozens of pending messages while the peer happily acknowledged the newest ones.
+            ephemeral.removeAll { kindOf(it.second) == kindOf(message) }
             ephemeral += id to BridgeMessage.encode(message)
             return id
         }
@@ -45,6 +49,11 @@ class BridgeOutbox(private val prefs: SharedPreferences) {
         }
         return id
     }
+
+    /** Snapshot type, used to supersede the previous copy of the same kind. */
+    private fun kindOf(message: BridgeMessage): String = message::class.simpleName ?: message.toString()
+
+    private fun kindOf(payload: ByteArray): String? = BridgeMessage.decode(payload)?.let { it::class.simpleName }
 
     fun all(): List<Entry> = (load() + ephemeral).map { Entry(it.first, it.second) }
 
@@ -68,13 +77,21 @@ class BridgeOutbox(private val prefs: SharedPreferences) {
 
     private fun load(): List<Pair<Int, ByteArray>> {
         val raw = prefs.getString(KEY_MESSAGES, null) ?: return emptyList()
-        return runCatching {
-            json.decodeFromString(serializer, raw).map { stored ->
-                stored.id to Base64.decode(stored.body, Base64.NO_WRAP)
-            }
-        }.getOrElse {
+        val stored = runCatching { json.decodeFromString(serializer, raw) }.getOrElse {
             Log.e(TAG, "Outbox is corrupted, dropping it", it)
-            emptyList()
+            return emptyList()
+        }
+        return stored.mapNotNull { entry ->
+            val payload = runCatching { Base64.decode(entry.body, Base64.NO_WRAP) }.getOrNull()
+            // A body the peer cannot parse is never acknowledged, so keeping it would block the queue
+            // forever and replay the same bytes at every reconnect. Old protocol revisions left exactly
+            // such entries behind.
+            if (payload == null || runCatching { BridgeMessage.decode(payload) }.isFailure) {
+                Log.w(TAG, "Dropping message ${entry.id}: not a valid bridge message")
+                null
+            } else {
+                entry.id to payload
+            }
         }
     }
 

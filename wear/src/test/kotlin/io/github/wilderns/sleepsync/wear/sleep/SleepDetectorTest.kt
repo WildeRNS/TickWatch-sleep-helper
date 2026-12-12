@@ -58,39 +58,86 @@ class SleepDetectorTest {
     }
 
     @Test
-    fun `a motion trigger while asleep ends the night`() {
+    fun `a single trigger while asleep does not end the night`() {
+        // The real failure: one turning-over at 22:03 finished a night that had barely started, and the
+        // rest of it went untracked. A trigger alone is a stir.
         val detector = SleepDetector()
         detector.begin(start)
         detector.poll(start + 30 * minute)
         assertTrue(detector.asleep)
 
-        detector.markAwake(start + 400 * minute)
+        detector.triggerMotion(start + 400 * minute)
 
-        assertFalse("A significant-motion trigger is a wake-up", detector.asleep)
-        // Sleep ends at the wake-up itself, not at the last quiet slice: that is the honest duration.
-        assertEquals(start + 400 * minute, detector.asleepUntilMs)
+        assertTrue("One trigger is a stir, not a wake-up", detector.asleep)
     }
 
     @Test
-    fun `isolated triggers minutes apart end the night`() {
-        // Exactly what a real night produced: triggers at 07:04 and 07:11, six minutes apart, never
+    fun `two triggers minutes apart end the night`() {
+        // Exactly what a real morning produced: triggers at 07:04 and 07:11, six minutes apart, never
         // three restless minutes in a row.
         val detector = SleepDetector()
         detector.begin(start)
         detector.poll(start + 60 * minute)
         assertTrue(detector.asleep)
 
-        detector.markAwake(start + 61 * minute)
-        detector.markAwake(start + 67 * minute)
+        detector.triggerMotion(start + 61 * minute)
+        assertTrue("The first of the pair is still only a stir", detector.asleep)
+        detector.triggerMotion(start + 67 * minute)
 
-        assertFalse(detector.asleep)
+        assertFalse("Two triggers describe one wake-up", detector.asleep)
+        // Sleep ends at the confirming trigger, not at the last quiet slice.
+        assertEquals(start + 67 * minute, detector.asleepUntilMs)
+    }
+
+    @Test
+    fun `triggers too far apart do not add up to a wake-up`() {
+        val detector = SleepDetector()
+        detector.begin(start)
+        detector.poll(start + 60 * minute)
+        assertTrue(detector.asleep)
+
+        detector.triggerMotion(start + 61 * minute)
+        detector.triggerMotion(start + 80 * minute)
+
+        assertTrue("Nineteen minutes apart is two separate stirs", detector.asleep)
+    }
+
+    @Test
+    fun `a short stretch of the vendor awake code does not end the night`() {
+        val detector = SleepDetector()
+        detector.begin(start)
+        detector.poll(start + 30 * minute)
+        assertTrue(detector.asleep)
+
+        detector.noteVendorState(awake = true, timestampMs = start + 31 * minute)
+        detector.poll(start + 36 * minute)
+        assertTrue("Five minutes of the awake code is a blip", detector.asleep)
+
+        detector.noteVendorState(awake = false, timestampMs = start + 36 * minute)
+        detector.poll(start + 60 * minute)
+        assertTrue("A cleared vendor code must not wake the detector", detector.asleep)
+    }
+
+    @Test
+    fun `ten minutes of the vendor awake code end the night`() {
+        val detector = SleepDetector()
+        detector.begin(start)
+        detector.poll(start + 30 * minute)
+        assertTrue(detector.asleep)
+
+        detector.noteVendorState(awake = true, timestampMs = start + 31 * minute)
+        detector.poll(start + 39 * minute)
+        assertTrue("Nine minutes is not yet ten", detector.asleep)
+
+        detector.poll(start + 41 * minute)
+        assertFalse("Sustained awake from the firmware ends the night", detector.asleep)
     }
 
     @Test
     fun `a trigger before sleep is confirmed only marks restlessness`() {
         val detector = SleepDetector()
         detector.begin(start)
-        detector.markAwake(start + 3 * minute)
+        detector.triggerMotion(start + 3 * minute)
         detector.poll(start + 5 * minute)
 
         assertFalse(detector.asleep)

@@ -19,6 +19,9 @@ import java.io.File
 class SleepRepository private constructor(context: Context) {
 
     private val file = File(context.filesDir, FILE_NAME)
+
+    /** Sibling of [file]; the new content lands here first and is renamed over the real file. */
+    private val stagingFile = File(context.filesDir, "$FILE_NAME.tmp")
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
@@ -50,17 +53,34 @@ class SleepRepository private constructor(context: Context) {
 
     private fun readFromDisk(): List<SleepSession> {
         if (!file.exists()) return emptyList()
-        return runCatching { json.decodeFromString(listSerializer, file.readText()) }
-            .getOrElse {
-                Log.e(TAG, "Session file is corrupted, starting empty", it)
-                emptyList()
+        val parsed = runCatching { json.decodeFromString(listSerializer, file.readText()) }
+            .getOrElse { error ->
+                // The previous write may have been interrupted; the rename temp file holds the newer copy.
+                val recovered = runCatching {
+                    json.decodeFromString(listSerializer, stagingFile.readText())
+                }.getOrNull()
+                if (recovered != null) {
+                    Log.w(TAG, "Session file is unreadable, recovered ${recovered.size} from the staging file", error)
+                } else {
+                    Log.e(TAG, "Session file is corrupted, starting empty", error)
+                }
+                recovered ?: emptyList()
             }
-            .sortedByDescending { it.startUtcMs }
+        return parsed.sortedByDescending { it.startUtcMs }
     }
 
     private fun writeToDisk(sessions: List<SleepSession>) {
-        runCatching { file.writeText(json.encodeToString(listSerializer, sessions)) }
-            .onFailure { Log.e(TAG, "Failed to write sessions", it) }
+        // writeText() truncates first, so a kill in the middle leaves half a document and every stored
+        // session becomes unreadable. Writing a sibling file and renaming it into place makes the
+        // switch atomic within one directory.
+        val payload = json.encodeToString(listSerializer, sessions)
+        runCatching {
+            stagingFile.writeText(payload)
+            if (!stagingFile.renameTo(file)) {
+                file.writeText(payload)
+                stagingFile.delete()
+            }
+        }.onFailure { Log.e(TAG, "Failed to write sessions", it) }
     }
 
     companion object {

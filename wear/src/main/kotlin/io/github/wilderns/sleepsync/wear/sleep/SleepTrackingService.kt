@@ -200,6 +200,14 @@ class SleepTrackingService : LifecycleService() {
             }
             ACTION_START -> startTracking(auto = intent.getBooleanExtra(EXTRA_AUTO, false))
             ACTION_HEARTBEAT -> heartbeat()
+            ACTION_DEBUG_MOTION -> {
+                // Debug builds only: lets the wake-up rule be exercised without a real motion sensor.
+                if (io.github.wilderns.sleepsync.wear.BuildConfig.DEBUG) {
+                    trace("debug motion trigger injected")
+                    detector?.triggerMotion(System.currentTimeMillis())
+                    applyDetectedState()
+                }
+            }
             ACTION_FLUSH -> flushAndStop()
             else -> {
                 // System restart without an intent: resume only if the sleep window is open now.
@@ -243,21 +251,18 @@ class SleepTrackingService : LifecycleService() {
             context = this,
             onVendorSleepState = { state ->
                 trace("vendor sleep state=$state")
-                // 6 is the firmware's own "awake" code (seen all day, never during a night), so it
-                // reinforces the wake-up instead of waiting for consecutive trigger minutes.
-                if (state == SensorCollector.VENDOR_STATE_AWAKE && newDetector.asleep) {
-                    Log.i(TAG, "Vendor sleep sensor reports awake — ending the night")
-                    newDetector.markAwake(System.currentTimeMillis())
-                    applyDetectedState()
-                }
+                // 6 is the firmware's own "awake" code. It is evidence, not a verdict: it has to hold
+                // for ten minutes before the night ends, otherwise a single reporting blip at 22:03
+                // would finish a night that had barely started.
+                newDetector.noteVendorState(
+                    awake = state == SensorCollector.VENDOR_STATE_AWAKE,
+                    timestampMs = System.currentTimeMillis(),
+                )
+                applyDetectedState()
             },
             onSignificantMotion = { ts ->
-                if (newDetector.asleep) {
-                    Log.i(TAG, "Significant motion while asleep — ending the night")
-                    newDetector.markAwake(ts)
-                } else {
-                    newDetector.markRestless(ts)
-                }
+                // One trigger is a stir, two within fifteen minutes are a wake-up. The detector decides.
+                newDetector.triggerMotion(ts)
                 applyDetectedState()
             },
             onMotion = { ts, magnitude ->
@@ -331,8 +336,20 @@ class SleepTrackingService : LifecycleService() {
         publishDetectedState()
 
         if (wasAsleep && !lastAsleep) {
-            StopState(this).markManualStop()
-            trace("auto start suppressed: sleep finished")
+            // Ending here is the app's decision, not the user's, so it must not be recorded as a manual
+            // stop: that marker blocks auto start until the window ends, which is how one false wake-up
+            // at 22:03 left the rest of the night untracked. A real wake-up does deserve a re-check:
+            // the wearer may have only turned over and be asleep again twenty minutes later.
+            val sleptMs = activeDetector.asleepTotalMs
+            trace("sleep finished by wake-up, slept ${sleptMs / 60_000} min")
+            if (sleptMs >= SleepDetector.QUIET_TO_SLEEP_MS) {
+                // A cooldown, not a manual-stop marker: the schedule may start again after it, and the
+                // immediate restart that used to follow a finish is what the scheduler now delays.
+                StopState(this).suppressAutoStartUntil(
+                    System.currentTimeMillis() + REARM_MINUTES * 60_000L,
+                )
+                trace("auto start in $REARM_MINUTES min (not a manual stop)")
+            }
             stopTracking(reason = getString(R.string.status_sleep_finished))
         }
     }
@@ -373,17 +390,17 @@ class SleepTrackingService : LifecycleService() {
             updatedAtUtcMs = System.currentTimeMillis(),
         )
         // The BLE bridge is the primary path: the watch has no internet of its own any more.
-        runCatching {
-            BleBridgeServer.get(this).send(
-                BridgeMessage.State(
-                    asleep = asleep,
-                    sinceUtcMs = since,
-                    minutes = if (asleep && since != null) ((System.currentTimeMillis() - since) / 60_000L).toInt() else 0,
-                    sessionRunning = running,
-                    atUtcMs = state.updatedAtUtcMs,
-                ),
-            )
-        }
+        val bridgeState = BridgeMessage.State(
+            asleep = asleep,
+            sinceUtcMs = since,
+            minutes = if (asleep && since != null) ((System.currentTimeMillis() - since) / 60_000L).toInt() else 0,
+            sessionRunning = running,
+            atUtcMs = state.updatedAtUtcMs,
+        )
+        // Remembered so a reconnect can replay it: a snapshot sent while the phone was away would
+        // otherwise be lost, and the phone's live card stayed a day old because of exactly that.
+        TrackingState.liveBridgeState.value = bridgeState
+        runCatching { BleBridgeServer.get(this).send(bridgeState) }
         workScope.launch {
             runCatching { LiveStateSender(this@SleepTrackingService).send(state) }
         }
@@ -666,6 +683,7 @@ class SleepTrackingService : LifecycleService() {
         const val ACTION_HEARTBEAT = "io.github.wilderns.sleepsync.wear.HEARTBEAT"
         const val ACTION_STOP = "io.github.wilderns.sleepsync.wear.STOP"
         const val ACTION_FLUSH = "io.github.wilderns.sleepsync.wear.FLUSH"
+        const val ACTION_DEBUG_MOTION = "io.github.wilderns.sleepsync.wear.DEBUG_MOTION"
         const val EXTRA_AUTO = "auto"
 
         private const val CHANNEL_ID = "sleep_tracking"
@@ -679,6 +697,9 @@ class SleepTrackingService : LifecycleService() {
         private const val MAX_DND_REASSERTS = 2
         private const val BATTERY_LOG_MS = 30 * 60_000L
         private const val RC_HEARTBEAT = 1005
+
+        /** How long after a wake-up ended a night the window is checked again. */
+        private const val REARM_MINUTES = 20
         private const val TRACE_FILE = "sleep_trace.txt"
 
         /** Upper bound for delivering a finished session; not held during tracking. */

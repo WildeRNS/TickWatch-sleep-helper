@@ -2,6 +2,7 @@ package io.github.wilderns.sleepsync.mobile
 
 import android.app.Application
 import io.github.wilderns.sleepsync.mobile.ble.BleBridgeService
+import io.github.wilderns.sleepsync.mobile.ble.BridgeKeepAlive
 import io.github.wilderns.sleepsync.mobile.ha.HomeAssistantPublisher
 
 /**
@@ -16,8 +17,10 @@ class SleepSyncApp : Application() {
         super.onCreate()
         HomeAssistantPublisher.get(this).start()
         // The watch reaches the world through this phone over BLE, so the bridge must not depend on
-        // the UI being open. Starting a foreground service from the background can be refused, which
-        // is why the activity starts it again whenever it is in the foreground.
+        // the UI being open. Starting a foreground service from the background is refused on Android
+        // 12+ (ForegroundServiceStartNotAllowedException), which is exactly what a background process
+        // start looks like, so an alarm carries the job instead and the UI starts the service directly.
         BleBridgeService.start(this)
+        BridgeKeepAlive.schedule(this)
     }
 }
