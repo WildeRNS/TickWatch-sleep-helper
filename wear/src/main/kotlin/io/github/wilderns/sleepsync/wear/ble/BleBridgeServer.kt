@@ -182,10 +182,20 @@ class BleBridgeServer private constructor(context: Context) {
         override fun run() {
             runCatching {
                 val manager = appContext.getSystemService(BluetoothManager::class.java)
-                val live = manager?.getConnectedDevices(BluetoothProfile.GATT_SERVER)?.any {
-                    it.address == central?.address
-                } ?: false
-                if (central != null && !live) {
+                val connected = manager?.getConnectedDevices(BluetoothProfile.GATT_SERVER).orEmpty()
+                val live = connected.any { it.address == central?.address }
+                if (central == null && connected.isNotEmpty()) {
+                    // The phone is connected but the connect callback never arrived (a GATT connect
+                    // aborted with 133/147 leaves this side without a callback while the phone stays
+                    // subscribed). Without this the status line and a finished night sit in the queue
+                    // behind a link that is only missing from memory.
+                    central = connected.first()
+                    sent.clear()
+                    reassembler.reset()
+                    Log.i(TAG, "Adopted the connected phone without a connect callback")
+                    onPeerConnected?.invoke()
+                    flush()
+                } else if (central != null && !live) {
                     Log.w(TAG, "The phone is gone without a disconnect callback, advertising again")
                     central = null
                     sent.clear()

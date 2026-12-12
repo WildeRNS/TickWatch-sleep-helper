@@ -2,6 +2,7 @@ package io.github.wilderns.sleepsync.wear
 
 import android.app.Application
 import android.app.NotificationManager
+import android.os.BatteryManager
 import android.os.Build
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -20,6 +21,7 @@ import io.github.wilderns.sleepsync.wear.schedule.ScheduleCoordinator
 import io.github.wilderns.sleepsync.wear.sleep.SleepTrackingService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -40,6 +42,12 @@ class BridgeApp : Application() {
 
     @Volatile
     private var lastSentQuiet: String? = null
+
+    /** Last charge actually pushed to the phone, so a broadcast storm does not become BLE traffic. */
+    private var lastStatusPercent = -1
+    private var lastStatusCharging: Boolean? = null
+    private var lastStatusAtMs = 0L
+    private var pendingStatusJob: Job? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -178,9 +186,18 @@ class BridgeApp : Application() {
         }
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
-                if (intent.action == Intent.ACTION_BATTERY_CHANGED) return
+                if (intent.action == Intent.ACTION_BATTERY_CHANGED) {
+                    // A level step is the common case while the watch sits idle and no service is
+                    // running to publish it; ignoring it left the phone showing an old percentage.
+                    val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+                    val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+                    if (level < 0 || scale <= 0) return
+                    publishStatus(level * 100 / scale, intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0)
+                    return
+                }
                 Log.i(TAG, "Power state changed: ${intent.action}")
-                resendLiveState()
+                val percent = BatteryLevel.percent(this@BridgeApp) ?: -1
+                publishStatus(percent, ChargingState.isCharging(this@BridgeApp), force = true)
             }
         }
         runCatching {
@@ -193,12 +210,49 @@ class BridgeApp : Application() {
         }.onFailure { Log.w(TAG, "Cannot watch the power state", it) }
     }
 
-    /** A slow refresh keeps the charge and charging flag honest while no session is running. */
+    /**
+     * Puts a fresh charge into the phone's status line when it actually changed.
+     *
+     * Battery broadcasts arrive for every level step and every plug, which would be one BLE write per
+     * percent; the interval keeps the line honest without spending the radio on it, and the trailing
+     * send makes sure the last value still goes out.
+     */
+    private fun publishStatus(percent: Int, charging: Boolean, force: Boolean = false) {
+        val changed = percent != lastStatusPercent || charging != lastStatusCharging
+        if (!changed && !force) return
+        val now = System.currentTimeMillis()
+        val wait = STATUS_MIN_INTERVAL_MS - (now - lastStatusAtMs)
+        if (!force && wait > 0) {
+            pendingStatusJob?.cancel()
+            pendingStatusJob = scope.launch {
+                delay(wait)
+                lastStatusPercent = percent
+                lastStatusCharging = charging
+                lastStatusAtMs = System.currentTimeMillis()
+                Log.i(TAG, "Status published after the throttle: $percent%, charging=$charging")
+                resendLiveState()
+            }
+            return
+        }
+        lastStatusPercent = percent
+        lastStatusCharging = charging
+        lastStatusAtMs = now
+        Log.i(TAG, "Status published on a battery change: $percent%, charging=$charging")
+        resendLiveState()
+    }
+
+    /**
+     * A slow refresh keeps the charge and charging flag honest while no session is running.
+     *
+     * It deliberately does not ask whether a peer is recorded: a link that exists but is missing from
+     * the server's memory used to stop this loop, and the phone then showed a frozen percentage for
+     * tens of minutes. Sending into an empty link is cheap, the snapshot waits in the outbox and the
+     * flush on the next connect delivers it.
+     */
     private fun startStatusRefresh() {
         scope.launch {
             while (true) {
                 delay(STATUS_REFRESH_MS)
-                if (!BleBridgeServer.get(this@BridgeApp).hasPeer) continue
                 resendLiveState()
             }
         }
@@ -251,5 +305,8 @@ class BridgeApp : Application() {
     private companion object {
         const val TAG = "QuietControl"
         const val STATUS_REFRESH_MS = 15 * 60_000L
+
+        /** At most one status write per this interval; a status line does not need every percent step. */
+        const val STATUS_MIN_INTERVAL_MS = 30_000L
     }
 }

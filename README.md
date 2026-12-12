@@ -213,7 +213,10 @@ not need Wi-Fi on, and a night is stored even if the watch never sees a network.
 - The bridge notification is a status line while the **Detailed status** switch is on: one row with
   `🔋 83% · 🔗 Synced · ⏸ Idle` (or `⚡ 98% · …` while the watch charges), where the link reads "Synced" only when the link is up *and* the
   quiet-sync switch is on ("Linked, sync off" otherwise, "No link" when the watch is away). The
-  watch's charge comes over the bridge in every `State`; the phone has no other way to read it. While
+  watch's charge comes over the bridge in every `State`; the phone has no other way to read it, and a
+  value that only travels with a session is a value that freezes — so the watch publishes the charge
+  when it actually changes (at most once per 30 s, with the last change still going out) and refreshes
+  it every 15 minutes as a backstop. While
   a session runs, the notification also carries an **I'm awake** action that asks the watch to finish
   the night — the watch owns the session, so the phone only sends `WakeRequest` and waits for the
   next `State` to clear the button. Switch it off and the notification falls back to the plain
@@ -384,6 +387,7 @@ from the watch itself rather than from an adb-polluted window.
 | Phone bridge start denial | `ForegroundServiceStartNotAllowedException: startForegroundService() not allowed … BleBridgeService` → fixed with the alarm keep-alive + `BOOT_COMPLETED` receiver |
 | Schedule restored after the test | `Next start in 744 min`, `sleep_schedule.xml` = 21:00→08:00, silent 21:00→09:00, no session running |
 | Notification status line | `🔋 75% · 🔗 Синхронізовано · ⏸ Не відслідковується`; with the watch bridge stopped it became `📴 Немає зв'язку` and the charge was still the last reported one |
+| Charge that stays fresh | phone showed `⚡ 100%` while the watch really had 96%; after the fix the first connect published `🔋 94%` with no bolt, `dumpsys battery set level 88` went out as `Status published after the throttle: 88%` and the phone showed `🔋 88%`, `dumpsys battery reset` brought back `🔋 94%` |
 | Stale state after a watch restart | the phone kept showing "tracking" for a session that had ended; the bridge now re-publishes the live truth on connect, and the row flipped to `⏸` with a fresh `🔋 83%` |
 | Notification wake action | the action intent reached the service (`Asked the watch to finish the session`), the queued `WakeRequest` was delivered on reconnect and the watch logged `Wake requested, but no session is running` — correct, the watch was charging |
 | Delete one record | trash icon → `Delete this record?` → Cancel kept 8 records, Delete left 7 |
