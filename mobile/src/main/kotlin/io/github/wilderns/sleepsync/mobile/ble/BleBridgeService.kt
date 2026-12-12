@@ -3,6 +3,7 @@ package io.github.wilderns.sleepsync.mobile.ble
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -12,7 +13,9 @@ import android.media.AudioManager
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
+import io.github.wilderns.sleepsync.mobile.MainActivity
 import io.github.wilderns.sleepsync.mobile.R
+import io.github.wilderns.sleepsync.mobile.data.BridgeUiPrefs
 import io.github.wilderns.sleepsync.mobile.data.LiveStateRepository
 import io.github.wilderns.sleepsync.mobile.data.SleepRepository
 import io.github.wilderns.sleepsync.mobile.ha.HomeAssistantPublisher
@@ -22,6 +25,14 @@ import io.github.wilderns.sleepsync.shared.ble.BridgeMessage
 import io.github.wilderns.sleepsync.shared.ble.QuietControl
 import io.github.wilderns.sleepsync.shared.ble.QuietSnapshot
 import io.github.wilderns.sleepsync.shared.ble.QuietSync
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 
 /**
@@ -40,9 +51,28 @@ class BleBridgeService : Service() {
     @Volatile
     private var lastSentQuiet: QuietSnapshot? = null
 
+    /** Set from the notification button until the watch reports the session as finished. */
+    @Volatile
+    private var wakeRequested = false
+    private var wakeResetJob: Job? = null
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
     override fun onCreate() {
         super.onCreate()
-        startForeground(NOTIFICATION_ID, notification())
+        BridgeUiPrefs.load(this)
+        startForeground(NOTIFICATION_ID, notification(currentInput()))
+        // The notification is a status line: it follows the watch state, the link, the sync switch
+        // and this phone's own display preference.
+        scope.launch {
+            combine(
+                LiveStateRepository.get(this@BleBridgeService).state,
+                BleBridgeClient.get(this@BleBridgeService).linked,
+                QuietSync.enabled,
+                BridgeUiPrefs.rich,
+            ) { live, linked, sync, rich -> NotificationInput(live, linked, sync, rich) }
+                .collect { refreshNotification(it) }
+        }
         QuietSync.load(this)
         val client = BleBridgeClient.get(this)
         client.setListener(::handle)
@@ -62,13 +92,41 @@ class BleBridgeService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_WAKE) requestWake()
         BleBridgeClient.get(this).start()
         return START_STICKY
+    }
+
+    /**
+     * The notification's "I'm awake" button.
+     *
+     * The watch decides when a night ends, so the phone only asks; the button stays disabled-looking
+     * until the next `State` arrives, and a failed send is retried by the notification refresh.
+     */
+    private fun requestWake() {
+        if (!(LiveStateRepository.get(this).state.value?.sessionRunning == true)) {
+            Log.i(TAG, "Wake requested, but no session is running")
+            return
+        }
+        wakeRequested = true
+        refreshNotification(currentInput())
+        BleBridgeClient.get(this).send(BridgeMessage.WakeRequest(System.currentTimeMillis()))
+        Log.i(TAG, "Asked the watch to finish the session")
+        wakeResetJob?.cancel()
+        wakeResetJob = scope.launch {
+            delay(WAKE_TIMEOUT_MS)
+            if (wakeRequested) {
+                Log.w(TAG, "The watch did not confirm the wake request")
+                wakeRequested = false
+                refreshNotification(currentInput())
+            }
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        scope.cancel()
         receiver?.let { runCatching { unregisterReceiver(it) } }
         receiver = null
         BleBridgeClient.get(this).setListener(null)
@@ -84,7 +142,13 @@ class BleBridgeService : Service() {
                     sessionStartedUtcMs = null,
                     asleepSinceUtcMs = message.sinceUtcMs,
                     updatedAtUtcMs = message.atUtcMs.takeIf { it > 0 } ?: System.currentTimeMillis(),
+                    batteryPercent = message.batteryPercent,
                 )
+                if (!message.sessionRunning && wakeRequested) {
+                    // The watch confirmed: the button must not stay in its "finishing" state.
+                    wakeRequested = false
+                    wakeResetJob?.cancel()
+                }
                 LiveStateRepository.get(this).update(live)
                 HomeAssistantPublisher.get(this).onState(live)
                 Log.i(TAG, "Watch state: asleep=${message.asleep} minutes=${message.minutes}")
@@ -121,6 +185,9 @@ class BleBridgeService : Service() {
             }
 
             is BridgeMessage.Ack -> Unit
+
+            // Only the phone sends a wake request; hearing one back would be a protocol mistake.
+            is BridgeMessage.WakeRequest -> Log.w(TAG, "Ignoring a wake request on the phone side")
         }
     }
 
@@ -162,25 +229,99 @@ class BleBridgeService : Service() {
         Log.i(TAG, "Sent the phone quiet state: $snapshot")
     }
 
-    private fun notification(): Notification {
+    /** What the notification needs; a data class so the refresh reads one consistent snapshot. */
+    private data class NotificationInput(
+        val live: LiveSleepState?,
+        val linked: Boolean,
+        val sync: Boolean,
+        val rich: Boolean,
+    )
+
+    private fun currentInput() = NotificationInput(
+        live = LiveStateRepository.get(this).state.value,
+        linked = BleBridgeClient.get(this).linked.value,
+        sync = QuietSync.enabled.value,
+        rich = BridgeUiPrefs.rich.value,
+    )
+
+    private fun notification(input: NotificationInput): Notification {
         val manager = getSystemService(NotificationManager::class.java)
         if (manager.getNotificationChannel(CHANNEL_ID) == null) {
             manager.createNotificationChannel(
                 NotificationChannel(CHANNEL_ID, getString(R.string.bridge_channel), NotificationManager.IMPORTANCE_MIN),
             )
         }
-        return Notification.Builder(this, CHANNEL_ID)
+        val builder = Notification.Builder(this, CHANNEL_ID)
             .setContentTitle(getString(R.string.bridge_title))
-            .setContentText(getString(R.string.bridge_text))
+            .setContentText(statusText(input))
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setContentIntent(openAppIntent())
             .setOngoing(true)
-            .build()
+            // The line changes on every state message; a sound or a vibration per change would be noise.
+            .setOnlyAlertOnce(true)
+        // The button only makes sense while a night is being tracked, which is exactly when the
+        // wearer may want to say they are up without reaching for the watch.
+        if (input.rich && input.live?.sessionRunning == true && !wakeRequested) {
+            builder.addAction(
+                Notification.Action.Builder(
+                    android.graphics.drawable.Icon.createWithResource(this, R.drawable.ic_wake),
+                    getString(R.string.notif_action_wake),
+                    wakeIntent(),
+                ).build(),
+            )
+        }
+        return builder.build()
     }
+
+    /** One line: charge, link, and what the watch is doing. Falls back to the plain description. */
+    private fun statusText(input: NotificationInput): String {
+        if (!input.rich) return getString(R.string.bridge_text)
+        if (wakeRequested) return getString(R.string.bridge_status_waking)
+        val battery = input.live?.batteryPercent?.let { "$it%" }
+            ?: getString(R.string.bridge_status_battery_unknown)
+        val link = when {
+            !input.linked -> getString(R.string.bridge_status_no_link)
+            input.sync -> getString(R.string.bridge_status_synced)
+            else -> getString(R.string.bridge_status_link_only)
+        }
+        val sleep = when {
+            input.live?.asleep == true -> getString(R.string.bridge_status_asleep)
+            input.live?.sessionRunning == true -> getString(R.string.bridge_status_tracking)
+            else -> getString(R.string.bridge_status_idle)
+        }
+        return getString(R.string.bridge_status_line, battery, link, sleep)
+    }
+
+    private fun refreshNotification(input: NotificationInput = currentInput()) {
+        val manager = getSystemService(NotificationManager::class.java)
+        runCatching { manager.notify(NOTIFICATION_ID, notification(input)) }
+            .onFailure { Log.w(TAG, "Cannot refresh the bridge notification", it) }
+    }
+
+    private fun openAppIntent(): PendingIntent = PendingIntent.getActivity(
+        this,
+        RC_OPEN,
+        Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+
+    private fun wakeIntent(): PendingIntent = PendingIntent.getService(
+        this,
+        RC_WAKE,
+        Intent(this, BleBridgeService::class.java).setAction(ACTION_WAKE),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
 
     companion object {
         private const val TAG = "BleBridge"
         private const val CHANNEL_ID = "bridge"
         private const val NOTIFICATION_ID = 0x51
+        private const val RC_OPEN = 3000
+        private const val RC_WAKE = 3001
+        private const val WAKE_TIMEOUT_MS = 60_000L
+
+        /** Notification action: finish the running night from the phone. */
+        const val ACTION_WAKE = "io.github.wilderns.sleepsync.mobile.WAKE"
 
         fun start(context: Context) {
             val intent = Intent(context, BleBridgeService::class.java)

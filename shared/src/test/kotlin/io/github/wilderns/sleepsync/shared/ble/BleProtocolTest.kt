@@ -114,11 +114,27 @@ class BleProtocolTest {
             BridgeMessage.Session("""{"sessionId":"abc"}"""),
             BridgeMessage.Quiet(dnd = true, ringerMode = 1, atUtcMs = 3L, origin = BridgeMessage.ORIGIN_PHONE),
             BridgeMessage.Ack(99),
+            BridgeMessage.WakeRequest(atUtcMs = 42L),
         )
         for (message in messages) {
             val decoded = BridgeMessage.decode(BridgeMessage.encode(message))
             assertEquals(message, decoded)
         }
+    }
+
+    @Test
+    fun `the watch state carries its battery level`() {
+        val state = BridgeMessage.State(asleep = false, sessionRunning = true, atUtcMs = 1L, batteryPercent = 64)
+        val decoded = BridgeMessage.decode(BridgeMessage.encode(state)) as BridgeMessage.State
+        assertEquals(64, decoded.batteryPercent)
+    }
+
+    @Test
+    fun `a state without a battery level still decodes`() {
+        val decoded = BridgeMessage.decode(
+            """{"kind":"state","asleep":false,"minutes":0,"sessionRunning":false,"atUtcMs":1}""".toByteArray(),
+        ) as BridgeMessage.State
+        assertNull(decoded.batteryPercent)
     }
 
     @Test

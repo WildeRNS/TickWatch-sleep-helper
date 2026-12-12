@@ -53,6 +53,8 @@ sealed interface BridgeMessage {
         val minutes: Int = 0,
         val sessionRunning: Boolean = false,
         val atUtcMs: Long = 0L,
+        /** The watch's own charge level, so the phone can show it without its own battery query. */
+        val batteryPercent: Int? = null,
     ) : BridgeMessage
 
     /** One finished (or partial) night, as the JSON of a `SleepSession`. */
@@ -78,6 +80,17 @@ sealed interface BridgeMessage {
         val atUtcMs: Long = 0L,
         val origin: String,
     ) : BridgeMessage
+
+    /**
+     * The wearer says they are up.
+     *
+     * The phone cannot end a session by itself — the watch owns the night — so the notification's
+     * button sends this and the watch stops the way the in-app stop button does: the session is
+     * finished, DND is restored and the night is delivered.
+     */
+    @Serializable
+    @SerialName("wake")
+    data class WakeRequest(val atUtcMs: Long = 0L) : BridgeMessage
 
     /** Acknowledgement: the receiving side has stored the message, so the sender may drop it. */
     @Serializable

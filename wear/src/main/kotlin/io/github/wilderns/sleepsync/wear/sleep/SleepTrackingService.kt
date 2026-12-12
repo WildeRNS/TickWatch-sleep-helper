@@ -19,6 +19,7 @@ import androidx.lifecycle.LifecycleService
 import io.github.wilderns.sleepsync.shared.ScheduleWindow
 import io.github.wilderns.sleepsync.wear.MainActivity
 import io.github.wilderns.sleepsync.wear.R
+import io.github.wilderns.sleepsync.wear.BatteryLevel
 import io.github.wilderns.sleepsync.wear.TrackingState
 import io.github.wilderns.sleepsync.wear.dnd.DndController
 import io.github.wilderns.sleepsync.wear.ha.HomeAssistantPublisher
@@ -379,7 +380,8 @@ class SleepTrackingService : LifecycleService() {
         val running = TrackingState.running.value
         val asleep = activeDetector?.asleep == true
         val since = activeDetector?.asleepSinceMs
-        val key = listOf(running, asleep, since)
+        val battery = BatteryLevel.percent(this)
+        val key = listOf(running, asleep, since, battery)
         if (key == lastLiveStateKey) return
         lastLiveStateKey = key
         val state = LiveSleepState(
@@ -388,6 +390,7 @@ class SleepTrackingService : LifecycleService() {
             sessionStartedUtcMs = TrackingState.startedAtMs.value,
             asleepSinceUtcMs = since,
             updatedAtUtcMs = System.currentTimeMillis(),
+            batteryPercent = battery,
         )
         // The BLE bridge is the primary path: the watch has no internet of its own any more.
         val bridgeState = BridgeMessage.State(
@@ -396,6 +399,7 @@ class SleepTrackingService : LifecycleService() {
             minutes = if (asleep && since != null) ((System.currentTimeMillis() - since) / 60_000L).toInt() else 0,
             sessionRunning = running,
             atUtcMs = state.updatedAtUtcMs,
+            batteryPercent = battery,
         )
         // Remembered so a reconnect can replay it: a snapshot sent while the phone was away would
         // otherwise be lost, and the phone's live card stayed a day old because of exactly that.

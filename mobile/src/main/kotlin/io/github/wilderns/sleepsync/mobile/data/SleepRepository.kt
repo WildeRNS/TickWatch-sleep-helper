@@ -51,6 +51,15 @@ class SleepRepository private constructor(context: Context) {
         writeToDisk(updated)
     }
 
+    /** Drops the whole history: the records a night is worth keeping of live only here. */
+    @Synchronized
+    fun clear() {
+        val removed = _sessions.value.size
+        _sessions.value = emptyList()
+        writeToDisk(emptyList())
+        Log.i(TAG, "Cleared the sleep history: $removed record(s)")
+    }
+
     private fun readFromDisk(): List<SleepSession> {
         if (!file.exists()) return emptyList()
         val parsed = runCatching { json.decodeFromString(listSerializer, file.readText()) }

@@ -14,6 +14,7 @@ import io.github.wilderns.sleepsync.shared.ble.QuietControl
 import io.github.wilderns.sleepsync.shared.ble.QuietSync
 import io.github.wilderns.sleepsync.shared.ble.QuietSnapshot
 import io.github.wilderns.sleepsync.wear.ble.BleBridgeServer
+import io.github.wilderns.sleepsync.wear.sleep.SleepTrackingService
 
 /**
  * Brings the BLE bridge up as soon as the watch process exists: the boot receiver, the schedule alarm
@@ -60,11 +61,26 @@ class BridgeApp : Application() {
      * previous night.
      */
     private fun resendLiveState() {
-        val state = TrackingState.liveBridgeState.value ?: return
-        val minutes = state.sinceUtcMs
+        val running = TrackingState.running.value
+        // The cached snapshot may be older than the process: after a restart it is null, and the phone
+        // would keep showing "tracking" for a session that ended long ago. The live truth wins.
+        val snapshot = TrackingState.liveBridgeState.value
+        val minutes = snapshot?.sinceUtcMs
+            ?.takeIf { running && snapshot.asleep }
             ?.let { ((System.currentTimeMillis() - it) / 60_000L).toInt() }
             ?: 0
-        BleBridgeServer.get(this).send(state.copy(minutes = minutes, atUtcMs = System.currentTimeMillis()))
+        BleBridgeServer.get(this).send(
+            (snapshot ?: BridgeMessage.State(asleep = false, sessionRunning = running))
+                .copy(
+                    asleep = running && snapshot?.asleep == true,
+                    sinceUtcMs = if (running) snapshot?.sinceUtcMs else null,
+                    minutes = minutes,
+                    sessionRunning = running,
+                    atUtcMs = System.currentTimeMillis(),
+                    // The charge has certainly moved since the snapshot was taken.
+                    batteryPercent = BatteryLevel.percent(this),
+                ),
+        )
     }
 
     private fun onMessage(message: BridgeMessage) {
@@ -86,6 +102,19 @@ class BridgeApp : Application() {
                     Log.i(TAG, "Applied the phone quiet state: dnd=${message.dnd} ringer=${message.ringerMode} changed=$changed")
                 }
                 lastSentQuiet = readQuietKey()
+            }
+
+            is BridgeMessage.WakeRequest -> {
+                // The phone's notification button: the watch owns the night, so ending it happens here.
+                if (!TrackingState.running.value) {
+                    Log.i(TAG, "Wake requested, but no session is running")
+                    return
+                }
+                Log.i(TAG, "Wake requested from the phone, stopping the session")
+                // A running service accepts a start command from the background; this is the same
+                // path as the in-app stop button, so the session is finished and delivered.
+                runCatching { SleepTrackingService.stop(this) }
+                    .onFailure { Log.w(TAG, "Cannot stop tracking on request", it) }
             }
 
             else -> Unit

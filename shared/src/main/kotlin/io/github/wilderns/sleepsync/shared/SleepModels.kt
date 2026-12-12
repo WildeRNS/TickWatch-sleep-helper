@@ -30,6 +30,8 @@ data class LiveSleepState(
     val sessionStartedUtcMs: Long? = null,
     val asleepSinceUtcMs: Long? = null,
     val updatedAtUtcMs: Long,
+    /** Watch charge level as the watch reported it; null when the source cannot provide one. */
+    val batteryPercent: Int? = null,
 )
 
 /**

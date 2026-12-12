@@ -15,8 +15,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -35,6 +39,7 @@ import io.github.wilderns.sleepsync.shared.LiveSleepState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -44,6 +49,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.wilderns.sleepsync.shared.ha.HomeAssistantClient
 import io.github.wilderns.sleepsync.shared.ha.HomeAssistantSettings
 import io.github.wilderns.sleepsync.shared.ha.HomeAssistantStore
+import io.github.wilderns.sleepsync.mobile.data.BridgeUiPrefs
 import io.github.wilderns.sleepsync.mobile.data.LiveStateRepository
 import io.github.wilderns.sleepsync.mobile.ble.BleBridgeService
 import io.github.wilderns.sleepsync.mobile.ha.HomeAssistantPublisher
@@ -84,6 +90,8 @@ fun MobileApp() {
     val haSettings by HomeAssistantStore.get(context).settings.collectAsStateWithLifecycle()
     val bridgeLinked by BleBridgeClient.get(context).linked.collectAsStateWithLifecycle()
     val syncQuiet by QuietSync.enabled.collectAsStateWithLifecycle()
+    val richNotification by BridgeUiPrefs.rich.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) { BridgeUiPrefs.load(context) }
     val publisher = remember { HomeAssistantPublisher.get(context) }
     LaunchedEffect(Unit) { publisher.start() }
     // Foreground start is allowed here, which is why the bridge is (re)started from the UI as well.
@@ -102,6 +110,10 @@ fun MobileApp() {
         }
         lastNightLoaded = true
     }
+
+    // Deleting a night is irreversible, so both paths ask first.
+    var confirmClear by remember { mutableStateOf(false) }
+    var pendingDelete by remember { mutableStateOf<SleepSession?>(null) }
 
     fun persist(updated: SleepSchedule) {
         settings.updateLocal(updated)
@@ -126,6 +138,8 @@ fun MobileApp() {
                 BridgeCard(
                     linked = bridgeLinked,
                     syncQuiet = syncQuiet,
+                    richNotification = richNotification,
+                    onRichNotificationChange = { value -> BridgeUiPrefs.store(context, value) },
                     onSyncQuietChange = { value ->
                         QuietSync.store(context, value)
                         BleBridgeClient.get(context).send(
@@ -146,11 +160,52 @@ fun MobileApp() {
             if (sessions.isEmpty()) {
                 item { EmptyHint() }
             } else {
+                item { ClearHistoryButton { confirmClear = true } }
                 items(sessions, key = { it.sessionId }) { session ->
-                    SessionCard(session)
+                    SessionCard(session, onDelete = { pendingDelete = session })
                 }
             }
         }
+    }
+
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text(stringResource(R.string.history_clear_title)) },
+            text = { Text(stringResource(R.string.history_clear_body, sessions.size)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    sessionsRepository.clear()
+                    confirmClear = false
+                }) { Text(stringResource(R.string.action_delete)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClear = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
+        )
+    }
+
+    pendingDelete?.let { target ->
+        val whenText = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
+            .format(Date(target.startUtcMs))
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text(stringResource(R.string.history_delete_title)) },
+            text = { Text(stringResource(R.string.history_delete_body, whenText)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    sessionsRepository.remove(target.sessionId)
+                    pendingDelete = null
+                }) { Text(stringResource(R.string.action_delete)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
+        )
     }
 }
 
@@ -347,16 +402,41 @@ private fun EmptyHint() {
     }
 }
 
+/** Sits directly above the history: the whole list can be dropped, with one confirmation. */
 @Composable
-private fun SessionCard(session: SleepSession) {
+private fun ClearHistoryButton(onClear: () -> Unit) {
+    OutlinedButton(onClick = onClear, modifier = Modifier.fillMaxWidth()) {
+        Icon(painter = painterResource(R.drawable.ic_delete), contentDescription = null)
+        Text(
+            text = stringResource(R.string.history_clear_all),
+            modifier = Modifier.padding(start = 8.dp),
+        )
+    }
+}
+
+@Composable
+private fun SessionCard(session: SleepSession, onDelete: () -> Unit) {
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-                text = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
-                    .format(Date(session.startUtcMs)),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    modifier = Modifier.weight(1f),
+                    text = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
+                        .format(Date(session.startUtcMs)),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                IconButton(onClick = onDelete) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_delete),
+                        contentDescription = stringResource(R.string.cd_delete_record),
+                    )
+                }
+            }
             Text(
                 text = stringResource(R.string.session_in_bed, formatDuration(session.durationMs)),
                 style = MaterialTheme.typography.bodyMedium,

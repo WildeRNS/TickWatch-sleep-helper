@@ -24,7 +24,9 @@ import io.github.wilderns.sleepsync.mobile.R
 fun BridgeCard(
     linked: Boolean,
     syncQuiet: Boolean,
+    richNotification: Boolean,
     onSyncQuietChange: (Boolean) -> Unit,
+    onRichNotificationChange: (Boolean) -> Unit,
 ) {
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(
@@ -48,6 +50,17 @@ fun BridgeCard(
                     Text(stringResource(R.string.bridge_sync_hint), style = MaterialTheme.typography.bodySmall)
                 }
                 Switch(checked = syncQuiet, onCheckedChange = onSyncQuietChange)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(stringResource(R.string.bridge_switch_rich), style = MaterialTheme.typography.bodyMedium)
+                    Text(stringResource(R.string.bridge_switch_rich_hint), style = MaterialTheme.typography.bodySmall)
+                }
+                Switch(checked = richNotification, onCheckedChange = onRichNotificationChange)
             }
         }
     }
