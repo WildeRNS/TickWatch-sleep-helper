@@ -130,6 +130,41 @@ Sessions shorter than 10 minutes are not stored (protection against accidental t
   `SilentModeStateMachine` (unit-tested) plus a thin `SilentModeController` wrapper, with its own
   pair of alarms.
 
+## Call audio: whoever answers keeps the sound
+
+Answering on the phone should keep the voice in the phone, and answering on the watch should keep it
+on the watch. Android already has that policy: `CallAudioRouteController` defaults to "the most recently
+active BT route (except a watch)", and `BluetoothRouteManager.isWatch()` decides what a watch is. It
+accepts two signals:
+
+* `BluetoothClass == WEARABLE_WRIST_WATCH` (`0x0740`) — the TicWatch Pro 5 advertises `0x1F00` (MISC),
+  and the Bluetooth stack rewrites `DevClass` from the remote device on every reconnect, so editing
+  `bt_config.conf` lasts only until the next connection;
+* the metadata key `METADATA_DEVICE_TYPE == "watch"`, i.e. the `device_type` column of the `metadata`
+  table in `/data/user_de/0/com.android.bluetooth/databases/bluetooth_db`.
+
+On this phone only the metadata row works, and only with root: the Bluetooth process keeps its model in
+memory and writes it back over any edit made while it is alive, so the write has to happen between
+"Bluetooth off → process killed" and "Bluetooth on". `tools/mark-watch-metadata.sh` does exactly that:
+
+```bash
+tools/mark-watch-metadata.sh 30:95:E3:E8:9F:42 --serial 192.168.2.22:37009          # mark as watch
+tools/mark-watch-metadata.sh 30:95:E3:E8:9F:42 --serial 192.168.2.22:37009 --clear # revert
+```
+
+Verified on a rooted Mi 9 Lite (LineageOS 22.2): with `device_type = 'watch'`, answering a call on a
+locked phone keeps the voice in the earpiece, while answering on the watch keeps it on the watch. The
+A/B test settles cause and effect — clearing the column brings the old behaviour back, the voice jumps
+to the watch again. The affected calls log `Routing to a non-watch device - null` and `Audio routing
+defaulting to available non-BT route`; the `isWatch: bluetooth device type is DEVICE_TYPE_WATCH` line
+never appears on this build because the Bluetooth module ships with `support_metadata_device_types_apis`
+disabled (the flag is read-only, `device_config put` does not change it), so the decision does not log
+itself.
+
+Two caveats: this is a device-side hack outside the app (without root the app cannot do it, and an
+earlier `AudioManager.setCommunicationDevice()` attempt was rolled back — Telecom re-asserts its own
+route), and the row must be re-applied after re-pairing the watch or after a ROM update.
+
 ## Home Assistant
 
 The **watch** publishes sleep straight to Home Assistant over the REST API. No Wear OS companion on the

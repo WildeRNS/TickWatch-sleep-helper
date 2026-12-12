@@ -131,6 +131,40 @@
   Реалізовано як `SilentModeStateMachine` (покритий юніт-тестами) плюс тонка обгортка
   `SilentModeController` і власна пара будильників.
 
+## Звук дзвінка: хто відповів — там і звук
+
+Відповіли на телефоні — голос має лишитися в телефоні; відповіли на годиннику — голос на годиннику.
+Ця політика вже є в Android: `CallAudioRouteController` бере «найсвіжіший активний BT-маршрут, **крім
+годинника**», а що вважати годинником, вирішує `BluetoothRouteManager.isWatch()`. Він приймає два
+сигнали:
+
+* `BluetoothClass == WEARABLE_WRIST_WATCH` (`0x0740`) — TicWatch Pro 5 представляється як `0x1F00`
+  (MISC), а стек переписує `DevClass` з самого годинника при кожному перепідключенні, тож правка
+  `bt_config.conf` живе лише до наступного з'єднання;
+* метадані `METADATA_DEVICE_TYPE == "watch"`, тобто колонка `device_type` таблиці `metadata` у
+  `/data/user_de/0/com.android.bluetooth/databases/bluetooth_db`.
+
+На цьому телефоні працює лише рядок метаданих, і лише з root: BT-процес тримає модель у пам'яті й
+перезаписує нею будь-яку зміну, зроблену поки він живий. Тому запис робиться між «Bluetooth вимкнено →
+процес вбито» і «Bluetooth увімкнено». Саме це й робить `tools/mark-watch-metadata.sh`:
+
+```bash
+tools/mark-watch-metadata.sh 30:95:E3:E8:9F:42 --serial 192.168.2.22:37009          # позначити як годинник
+tools/mark-watch-metadata.sh 30:95:E3:E8:9F:42 --serial 192.168.2.22:37009 --clear # відкотити
+```
+
+Перевірено на рутованому Mi 9 Lite (LineageOS 22.2): з `device_type = 'watch'` відповідь на
+заблокованому телефоні лишає звук у слухавці, а відповідь на годиннику — на годиннику. Причинність
+доведена A/B-тестом: після обнулення колонки голос знову стрибає на годинник. У логах таких дзвінків
+видно `Routing to a non-watch device - null` і `Audio routing defaulting to available non-BT route`;
+рядок `isWatch: bluetooth device type is DEVICE_TYPE_WATCH` на цій збірці не з'являється взагалі, бо
+Bluetooth-модуль іде з вимкненим прапорцем `support_metadata_device_types_apis` (прапорець read-only,
+`device_config put` його не змінює), тож рішення просто не логується.
+
+Два застереження: це правка на рівні пристрою, поза застосунком (без root застосунок цього зробити не
+може; спроба через `AudioManager.setCommunicationDevice()` була відкочена — Telecom повертає свій
+маршрут), і рядок треба виставляти повторно після перепарування годинника або оновлення прошивки.
+
 ## Home Assistant
 
 Стан сну публікує **годинник** — напряму в Home Assistant через REST API. Wear OS-компаньйон на телефоні
