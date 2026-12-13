@@ -36,6 +36,7 @@
     <string name="ha_title">Home Assistant</string>
     <string name="bridge_channel">Watch bridge</string>
     <string name="bridge_title">Connected to the watch</string>
+    <string name="bridge_title_no_link">Looking for the watch</string>
     <string name="bridge_section">Watch link</string>
     <string name="bridge_linked">The watch is connected over Bluetooth</string>
     <string name="bridge_searching">Looking for the watch over Bluetooth</string>

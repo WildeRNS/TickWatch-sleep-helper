@@ -285,7 +285,13 @@ class BleBridgeService : Service() {
             )
         }
         val builder = Notification.Builder(this, CHANNEL_ID)
-            .setContentTitle(getString(R.string.bridge_title))
+            // The title used to be a constant "Connected to the watch", so a dead link read as a live
+            // one under a text that said "No link". The title now says what the link is doing.
+            .setContentTitle(
+                getString(
+                    if (input.linked) R.string.bridge_title else R.string.bridge_title_no_link,
+                ),
+            )
             .setContentText(statusText(input))
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
             .setContentIntent(openAppIntent())
