@@ -18,6 +18,7 @@
     <string name="session_asleep">Sleep: %1$s</string>
     <string name="session_asleep_range">Sleep %1$s – %2$s</string>
     <string name="session_no_sleep">No sleep detected in this session</string>
+    <string name="session_wakes">Woke up %1$d× (%2$s awake)</string>
     <string name="session_avg_pulse">Average heart rate: %1$d bpm</string>
     <string name="stage_awake">awake</string>
     <string name="stage_light">light</string>
@@ -50,6 +51,8 @@
     <string name="bridge_status_link_only">🔗 Linked, sync off</string>
     <string name="bridge_status_no_link">📴 No link</string>
     <string name="bridge_status_asleep">😴 Sleeping</string>
+    <string name="bridge_status_asleep_woke">😴 Sleeping, woke %1$s×</string>
+    <string name="bridge_status_battery_no_link">🔋 —</string>
     <string name="bridge_status_tracking">⏱ Tracking</string>
     <string name="bridge_status_idle">⏸ Idle</string>
     <string name="bridge_status_waking">⏳ Finishing the session…</string>

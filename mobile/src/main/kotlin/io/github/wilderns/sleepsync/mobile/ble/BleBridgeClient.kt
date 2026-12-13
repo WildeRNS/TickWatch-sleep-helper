@@ -75,6 +75,9 @@ class BleBridgeClient private constructor(context: Context) {
     private var writing = false
     private var attempt = 0
 
+    /** Connects that ended without the bridge service; the watch is rebuilding itself meanwhile. */
+    private var missedServices = 0
+
     private val reassembler = BleFrames.Reassembler()
 
     fun setListener(listener: ((BridgeMessage) -> Unit)?) {
@@ -172,10 +175,19 @@ class BleBridgeClient private constructor(context: Context) {
 
     private fun retryLater() {
         attempt++
-        val delayMs = (RETRY_BASE_MS * attempt).coerceAtMost(RETRY_MAX_MS)
+        val base = (RETRY_BASE_MS * attempt).coerceAtMost(RETRY_MAX_MS)
+        // A watch that answers connects without a service is rebuilding its peripheral. Waiting a
+        // minute instead of ten seconds keeps the phone from turning a slow repair into a storm.
+        val delayMs = if (missedServices >= MISSES_BEFORE_SLOW) maxOf(base, RETRY_SLOW_MS) else base
         handler.postDelayed({ start() }, delayMs)
         Log.i(TAG, "Bridge retry $attempt in ${delayMs / 1000}s")
     }
+
+    /** Drops the cached service table; without it a stale cache hides a repaired watch forever. */
+    @SuppressLint("PrivateApi")
+    private fun BluetoothGatt.refresh(): Boolean = runCatching {
+        BluetoothGatt::class.java.getMethod("refresh").invoke(this) as Boolean
+    }.getOrDefault(false)
 
     private val scanCallback = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, result: ScanResult) {
@@ -220,8 +232,9 @@ class BleBridgeClient private constructor(context: Context) {
                 connection.discoverServices()
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 Log.i(TAG, "Disconnected (status $status)")
-                subscribed = false
-                linked.value = false
+                subscribed = true
+                missedServices = 0
+                linked.value = true
                 sent.clear()
                 transmit = null
                 reassembler.reset()
@@ -235,7 +248,11 @@ class BleBridgeClient private constructor(context: Context) {
         override fun onServicesDiscovered(connection: BluetoothGatt, status: Int) {
             val service = connection.getService(UUID.fromString(BleIds.SERVICE))
             if (service == null) {
-                Log.w(TAG, "The watch does not expose the bridge service")
+                missedServices += 1
+                Log.w(TAG, "The watch does not expose the bridge service (miss $missedServices)")
+                // A connect caches the (empty) service table on the phone side; without dropping it a
+                // repaired watch stays invisible until Bluetooth is restarted.
+                runCatching { connection.refresh() }
                 connection.disconnect()
                 return
             }
@@ -335,6 +352,10 @@ class BleBridgeClient private constructor(context: Context) {
         private const val PREFS = "bridge_outbox"
         private const val REQUEST_MTU = 517
         private const val RETRY_BASE_MS = 10_000L
+        /** Connects without a service after which the phone backs off to a repair-friendly pace. */
+        private const val MISSES_BEFORE_SLOW = 2
+        private const val RETRY_SLOW_MS = 60_000L
+
         private const val RETRY_MAX_MS = 120_000L
         private const val WRITE_RETRY_MS = 250L
         private val CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")

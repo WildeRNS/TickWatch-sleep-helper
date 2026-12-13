@@ -58,6 +58,8 @@ sealed interface BridgeMessage {
         val batteryPercent: Int? = null,
         /** Charging right now: the phone shows a different icon, and tracking is blocked anyway. */
         val charging: Boolean = false,
+        /** Wake-ups inside the still-running night: the phone says "awake, the night goes on". */
+        val wakeCount: Int = 0,
     ) : BridgeMessage
 
     /** One finished (or partial) night, as the JSON of a `SleepSession`. */

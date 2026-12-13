@@ -457,6 +457,17 @@ private fun SessionCard(session: SleepSession, onDelete: () -> Unit) {
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,
                 )
+                if (session.wakeCount > 0) {
+                    // The night is one session; the wake-ups inside it are reported, not split out.
+                    Text(
+                        text = stringResource(
+                            R.string.session_wakes,
+                            session.wakeCount,
+                            formatDuration(session.awakeMs),
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
                 session.asleepStartUtcMs?.let { from ->
                     session.asleepEndUtcMs?.let { to ->
                         Text(

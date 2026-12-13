@@ -102,10 +102,12 @@ Sessions shorter than 10 minutes are not stored (protection against accidental t
     10–20 minutes after you lie down. That lag is the price of not streaming sensors; it is measured,
     not guesswork (`origWhen 10:53:20` delivered at `10:55:35`, one firing skipped when a stop alarm
     arrived first);
-  - **a confirmed sleep ending ends the night**: a significant-motion trigger (or the vendor sensor's
-    own `6` = awake code) while the detector holds "asleep" finishes the session immediately and sends
-    it, instead of recording until the window closes. Auto start is then suppressed for the rest of
-    that window, so the schedule does not begin a second session the same morning;
+  - **a wake-up is recorded, not obeyed**: while the sleep window is open, a wake-up only adds an
+    awake span to the session that keeps running (`awakeMs`, `wakeCount`), so one night stays one
+    session. The first build stopped the night on the first wake-up and turned 12–13 December into
+    four sessions — 6, 35, 68 and 412 minutes — which is exactly what this rule removes. The night
+    ends when the window closes, the wearer stops it, the watch goes on the charger, or — outside a
+    schedule, or after the window — the wearer stays awake for 15 minutes in a row;
   - **the phone sees the night live**: every start, stop and asleep/awake transition is pushed over the
     Data Layer on `/sleep/state` and rendered as a "Right now" card — sleeping since 21:14 — without
     waiting for the finished session;
@@ -239,6 +241,18 @@ not need Wi-Fi on, and a night is stored even if the watch never sees a network.
   a disconnect callback and would stay non-advertising, so every 60 s the real
   `getConnectedDevices(GATT_SERVER)` list is compared with the remembered central and advertising
   resumes when the link exists only in memory.
+- A peripheral can also be dead while it advertises perfectly. Seen live: the phone found the watch,
+  connected, and gave up with status 147 in a loop while the watch logged nothing at all — the GATT
+  server existed, the service was listed, and connects were dropped below the app. Three things keep
+  that from costing a night: the service registration is verified in `onServiceAdded` (a refused
+  service tears the server down instead of leaving a watch nobody can use); the peripheral is rebuilt
+  after three connects in a row that never reach a subscription; and, because Android never reports a
+  connect that dies at the controller level, a subscription that does not arrive within two minutes
+  also triggers a rebuild, doubling the window up to thirty minutes so a watch far from its phone is
+  not rebuilt for ever. The rebuild after Bluetooth returns waits eight seconds: a GATT server opened
+  three seconds after `STATE_ON` registered its service and then ignored every connect until Bluetooth
+  was cycled by hand. Verified live: Bluetooth off → on, `Restarting the bridge: bluetooth is back`,
+  `Bridge service registered`, `Phone subscribed` — 12 seconds, no app restart, no hand-holding.
 - The phone side cannot rely on being launched by the UI: Android 12+ refuses to start a foreground
   service from a background process start (`ForegroundServiceStartNotAllowedException`, seen live when
   the phone process was created by the boot/home cycle), and the bridge then simply never runs while

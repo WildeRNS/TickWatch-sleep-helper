@@ -16,9 +16,12 @@ import android.bluetooth.le.AdvertiseData
 import android.bluetooth.le.AdvertiseSettings
 import android.bluetooth.le.BluetoothLeAdvertiser
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.os.ParcelUuid
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -57,6 +60,51 @@ class BleBridgeServer private constructor(context: Context) {
     /** Whether the advertiser is up right now, so the watchdog does not start it twice. */
     @Volatile
     private var advertising = false
+
+    /** Set from `onServiceAdded`: a server that never registered the service must be rebuilt. */
+    @Volatile
+    private var serviceAdded = false
+
+    /** True between a connect and the phone subscribing to the notify characteristic. */
+    @Volatile
+    private var subscribed = false
+
+    /** Connects that ended without a subscription. Three in a row means this side is broken. */
+    @Volatile
+    private var failedLinkups = 0
+
+    /** When the GATT server was last opened, so a service that never registers can time out. */
+    @Volatile
+    private var openedAtMs = 0L
+
+    @Volatile
+    private var restartScheduled = false
+
+    /** When a phone last subscribed: the only proof that this peripheral actually works. */
+    @Volatile
+    private var lastLinkupMs = 0L
+
+    /** How long to wait for a subscription before rebuilding, doubling up to [MAX_LIVENESS_MS]. */
+    @Volatile
+    private var livenessMs = MIN_LIVENESS_MS
+
+    private var stateReceiverRegistered = false
+
+    /** Listens for Bluetooth being switched off and on, which invalidates the GATT server. */
+    private val adapterStateReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.getIntExtra(android.bluetooth.BluetoothAdapter.EXTRA_STATE, -1)) {
+                // A stack that has just come up is not ready to accept a GATT server: building one
+                // three seconds after STATE_ON produced a server that registered its service and then
+                // ignored every connect until Bluetooth was cycled again.
+                android.bluetooth.BluetoothAdapter.STATE_ON -> restart("bluetooth is back", STACK_SETTLE_MS)
+                android.bluetooth.BluetoothAdapter.STATE_OFF -> {
+                    Log.w(TAG, "Bluetooth went off, the bridge is down until it returns")
+                    stop()
+                }
+            }
+        }
+    }
 
     @Volatile
     private var mtu = 23
@@ -120,10 +168,22 @@ class BleBridgeServer private constructor(context: Context) {
 
         runCatching {
             val server = manager.openGattServer(appContext, callback)
-            server?.addService(service)
+            val added = server?.addService(service) ?: false
+            if (!added) {
+                // The service list only becomes real in onServiceAdded; a server that refuses the
+                // service still answers connects, which looks to the phone like a watch without a
+                // bridge. Rebuild it instead of keeping a server nobody can use.
+                Log.w(TAG, "The GATT server refused the bridge service, restarting the bridge")
+                runCatching { server?.close() }
+                detailRestart()
+                return
+            }
+            serviceAdded = false
+            openedAtMs = SystemClock.elapsedRealtime()
             gattServer = server
         }.onFailure { Log.w(TAG, "Cannot open the GATT server", it) }
 
+        registerStateReceiver()
         advertiser = adapter.bluetoothLeAdvertiser
         startAdvertising()
         watchdogHandler.postDelayed(watchdog, WATCHDOG_MS)
@@ -164,11 +224,52 @@ class BleBridgeServer private constructor(context: Context) {
     fun stop() {
         watchdogHandler.removeCallbacks(watchdog)
         advertising = false
+        serviceAdded = false
+        subscribed = false
+        failedLinkups = 0
         runCatching { advertiser?.stopAdvertising(advertiseCallback) }
         runCatching { gattServer?.close() }
         gattServer = null
         advertiser = null
         central = null
+    }
+
+    /** Tears the server down and builds it again after a short pause. */
+    private fun detailRestart() = restart("the server needs rebuilding")
+
+    /**
+     * Restarts the whole peripheral, not just the advertiser.
+     *
+     * A GATT server that stopped answering cannot be repaired in place: after a Bluetooth hiccup the
+     * phone connects, finds no service and drops the link, forever, while the watch keeps advertising.
+     * Observed on a real watch: `The watch does not expose the bridge service` every ten seconds until
+     * Bluetooth itself was cycled.
+     */
+    private fun restart(reason: String, delayMs: Long = RESTART_DELAY_MS) {
+        if (restartScheduled) return
+        restartScheduled = true
+        Log.w(TAG, "Restarting the bridge: $reason")
+        stop()
+        watchdogHandler.postDelayed(
+            {
+                restartScheduled = false
+                start()
+            },
+            delayMs,
+        )
+    }
+
+    private fun registerStateReceiver() {
+        if (stateReceiverRegistered) return
+        runCatching {
+            ContextCompat.registerReceiver(
+                appContext,
+                adapterStateReceiver,
+                IntentFilter(android.bluetooth.BluetoothAdapter.ACTION_STATE_CHANGED),
+                ContextCompat.RECEIVER_EXPORTED,
+            )
+            stateReceiverRegistered = true
+        }.onFailure { Log.w(TAG, "Cannot watch the Bluetooth state", it) }
     }
 
     /**
@@ -184,6 +285,25 @@ class BleBridgeServer private constructor(context: Context) {
                 val manager = appContext.getSystemService(BluetoothManager::class.java)
                 val connected = manager?.getConnectedDevices(BluetoothProfile.GATT_SERVER).orEmpty()
                 val live = connected.any { it.address == central?.address }
+                // A server that never finished registering its service cannot serve anyone: rebuild
+                // it rather than keep answering connects with an empty table.
+                if (gattServer != null && !serviceAdded &&
+                    SystemClock.elapsedRealtime() - openedAtMs > SERVICE_ADD_TIMEOUT_MS
+                ) {
+                    restart("the bridge service never registered")
+                    return@runCatching
+                }
+                // A peripheral that nobody can subscribe to is dead even if it advertises happily:
+                // Android never reports a connect that is dropped at the controller level, so the
+                // passage of time without a subscription is the only signal available. The window
+                // doubles after every empty rebuild, so a phone that is simply out of range costs one
+                // rebuild every thirty minutes, not one every two.
+                val idleFor = SystemClock.elapsedRealtime() - maxOf(openedAtMs, lastLinkupMs)
+                if (central == null && !subscribed && idleFor > livenessMs) {
+                    livenessMs = (livenessMs * 2).coerceAtMost(MAX_LIVENESS_MS)
+                    restart("no phone subscribed for ${idleFor / 1000}s")
+                    return@runCatching
+                }
                 if (central == null && connected.isNotEmpty()) {
                     // The phone is connected but the connect callback never arrived (a GATT connect
                     // aborted with 133/147 leaves this side without a callback while the phone stays
@@ -236,6 +356,13 @@ class BleBridgeServer private constructor(context: Context) {
         }
 
         override fun onStartFailure(errorCode: Int) {
+            if (errorCode == AdvertiseCallback.ADVERTISE_FAILED_ALREADY_STARTED) {
+                // The stack sometimes keeps advertising after a failed restart and then complains.
+                // Treating it as success is what keeps the peripheral discoverable.
+                advertising = true
+                Log.w(TAG, "Advertising was already running, keeping it")
+                return
+            }
             advertising = false
             Log.w(TAG, "Advertising failed: $errorCode")
         }
@@ -246,6 +373,7 @@ class BleBridgeServer private constructor(context: Context) {
         override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
             if (newState == BluetoothGatt.STATE_CONNECTED) {
                 central = device
+                subscribed = false
                 reassembler.reset()
                 sent.clear()
                 // Advertising costs power for nothing while the link is up, and the default 30-50 ms
@@ -258,11 +386,33 @@ class BleBridgeServer private constructor(context: Context) {
                 flush()
             } else if (newState == BluetoothGatt.STATE_DISCONNECTED) {
                 if (central?.address == device.address) central = null
+                val wasSubscribed = subscribed
+                subscribed = false
                 sent.clear()
                 reassembler.reset()
+                if (!wasSubscribed) {
+                    // The phone found the device and left without finding the service. Repeated a few
+                    // times in a row it is not a flaky link, it is a broken peripheral.
+                    failedLinkups += 1
+                    if (failedLinkups >= MAX_FAILED_LINKUPS) {
+                        restart("$failedLinkups connects in a row without a subscription")
+                        return
+                    }
+                }
                 startAdvertising()
                 Log.i(TAG, "Phone disconnected, advertising again")
             }
+        }
+
+        override fun onServiceAdded(status: Int, service: BluetoothGattService) {
+            val registered = status == BluetoothGatt.GATT_SUCCESS
+            serviceAdded = registered
+            if (!registered) {
+                Log.w(TAG, "The bridge service was rejected ($status), restarting the bridge")
+                restart("service registration failed with $status")
+                return
+            }
+            Log.i(TAG, "Bridge service registered")
         }
 
         override fun onMtuChanged(device: BluetoothDevice, newMtu: Int) {
@@ -284,6 +434,10 @@ class BleBridgeServer private constructor(context: Context) {
                 gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
             }
             if (enabled) {
+                subscribed = true
+                failedLinkups = 0
+                lastLinkupMs = SystemClock.elapsedRealtime()
+                livenessMs = MIN_LIVENESS_MS
                 Log.i(TAG, "Phone subscribed, flushing the outbox")
                 flush()
                 onPeerConnected?.invoke()
@@ -342,6 +496,24 @@ class BleBridgeServer private constructor(context: Context) {
     companion object {
         const val TAG = "BleBridge"
         const val WATCHDOG_MS = 60_000L
+
+        /** Pause before rebuilding the peripheral, so the stack can finish tearing the old one down. */
+        private const val RESTART_DELAY_MS = 3_000L
+
+        /** How long a service may stay unregistered before the server is declared useless. */
+        private const val SERVICE_ADD_TIMEOUT_MS = 20_000L
+
+        /** Connects without a subscription in a row that mean this side, not the link, is broken. */
+        private const val MAX_FAILED_LINKUPS = 3
+
+        /** Pause after Bluetooth comes back, before a GATT server is worth opening. */
+        private const val STACK_SETTLE_MS = 8_000L
+
+        /** First window without a subscription that means the peripheral is useless. */
+        private const val MIN_LIVENESS_MS = 120_000L
+
+        /** Ceiling for that window, so a watch far from its phone is not rebuilt for ever. */
+        private const val MAX_LIVENESS_MS = 30 * 60_000L
         const val PREFS = "bridge_outbox"
         val CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 

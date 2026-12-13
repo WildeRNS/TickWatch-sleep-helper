@@ -1,5 +1,6 @@
 package io.github.wilderns.sleepsync.wear.sleep
 
+import io.github.wilderns.sleepsync.shared.AwakeSpan
 import io.github.wilderns.sleepsync.shared.HeartRateSample
 import io.github.wilderns.sleepsync.shared.SleepSession
 import kotlin.math.abs
@@ -88,6 +89,31 @@ class SleepDetector(
         private set
 
     /**
+     * First confirmed sleep onset of the night. Later wake-ups do not move it: the reported night
+     * starts where sleep actually began, not where the last stretch of it began.
+     */
+    var firstAsleepSinceMs: Long? = null
+        private set
+
+    /** Start of the awake stretch in progress, null while asleep. */
+    var awakeSinceMs: Long? = null
+        private set
+
+    /** Confirmed wake-ups inside the night. A wake-up is recorded, it does not end the night. */
+    var wakeCount: Int = 0
+        private set
+
+    /** Every closed awake stretch, in order. The open one is reported by [awakeTotalMs]. */
+    private val awakeSpans = ArrayList<AwakeSpan>()
+
+    /** Awake time so far, including the stretch still in progress at [nowMs]. */
+    fun awakeTotalMs(nowMs: Long): Long {
+        val closed = awakeSpans.sumOf { it.durationMs }
+        val open = awakeSinceMs?.let { (nowMs - it).coerceAtLeast(0L) } ?: 0L
+        return closed + open
+    }
+
+    /**
      * Anchors the timeline at the session start, so [poll] can advance the clock before the first
      * motion sample arrives. Without this anchor a still watch produces no samples at all and the
      * detector could never confirm sleep — which is exactly the case the trigger-based collector
@@ -163,11 +189,18 @@ class SleepDetector(
         if (vendorAwakeSinceMs == null) vendorAwakeSinceMs = timestampMs
     }
 
-    /** Ends a confirmed sleep at [timestampMs], keeping the sleep time accumulated so far. */
+    /**
+     * Ends a confirmed sleep at [timestampMs], keeping the sleep time accumulated so far.
+     *
+     * This does not end the night: the timestamp is remembered as the start of an awake stretch, and
+     * a later quiet stretch puts the wearer back to sleep inside the same session.
+     */
     private fun confirmWake(timestampMs: Long) {
         if (!asleep) return
         asleep = false
         asleepUntilMs = timestampMs
+        awakeSinceMs = timestampMs
+        wakeCount += 1
         restlessRunMs = 0
         restlessRunStartMs = null
         wakeTriggers.clear()
@@ -216,6 +249,10 @@ class SleepDetector(
         asleepSinceMs = null
         asleepUntilMs = null
         asleepTotalMs = 0
+        firstAsleepSinceMs = null
+        awakeSinceMs = null
+        wakeCount = 0
+        awakeSpans.clear()
         wakeTriggers.clear()
         vendorAwakeSinceMs = null
     }
@@ -223,6 +260,10 @@ class SleepDetector(
     fun buildSession(sessionId: String, startMs: Long, endMs: Long): SleepSession {
         val measured = epochs.filter { it.sampleCount > 0 }
         val movementScore = if (measured.isEmpty()) 0f else measured.map { it.movementStd }.average().toFloat()
+        // A night in progress can be finished while the wearer is awake: the open stretch is closed
+        // at the session end so "awake, but the night is not over" is measured, not lost.
+        val spans = awakeSpans.toMutableList()
+        awakeSinceMs?.let { spans += AwakeSpan(it, endMs) }
         return SleepSession(
             sessionId = sessionId,
             startUtcMs = startMs,
@@ -231,9 +272,12 @@ class SleepDetector(
             heartRate = pulses.map { HeartRateSample(it.timestampMs, it.bpm) },
             movementScore = movementScore,
             source = "wear:detector",
-            asleepStartUtcMs = asleepSinceMs,
+            asleepStartUtcMs = firstAsleepSinceMs ?: asleepSinceMs,
             asleepEndUtcMs = asleepUntilMs,
             asleepMs = asleepTotalMs,
+            awakeMs = spans.sumOf { it.durationMs },
+            wakeCount = wakeCount,
+            awakeSpans = spans,
         )
     }
 
@@ -292,11 +336,12 @@ class SleepDetector(
             restlessRunMs += epoch.durationMs
             if (asleep) asleepTotalMs += epoch.durationMs
             if (asleep && restlessRunMs >= RESTLESS_TO_WAKE_MS) {
-                asleep = false
-                asleepUntilMs = restlessRunStartMs
-                asleepTotalMs = (asleepTotalMs - restlessRunMs).coerceAtLeast(0)
-                restlessRunMs = 0
-                restlessRunStartMs = null
+                val wakeAt = restlessRunStartMs ?: epoch.startMs
+                val restlessSoFar = restlessRunMs
+                confirmWake(wakeAt)
+                // The restless stretch that confirmed the wake-up is not sleep, and it is counted as
+                // awake time by [awakeTotalMs] from the same timestamp.
+                asleepTotalMs = (asleepTotalMs - restlessSoFar).coerceAtLeast(0)
             }
             return
         }
@@ -307,6 +352,17 @@ class SleepDetector(
         if (!asleep && quietRunMs >= QUIET_TO_SLEEP_MS) {
             asleep = true
             asleepSinceMs = quietRunStartMs
+            // The quiet stretch that confirmed sleep is sleep as well, and the reported onset is its
+            // start: counting only from the confirming epoch would lose ten minutes at every re-sleep.
+            asleepTotalMs += quietRunMs - epoch.durationMs
+            // The wearer fell asleep again: close the awake stretch here, not at the moment the
+            // quiet threshold was crossed, so the reported wake-up is only as long as it lasted.
+            val awakeFrom = awakeSinceMs
+            if (awakeFrom != null) {
+                awakeSpans += AwakeSpan(awakeFrom, quietRunStartMs ?: epoch.startMs)
+                awakeSinceMs = null
+            }
+            if (firstAsleepSinceMs == null) firstAsleepSinceMs = quietRunStartMs
             // A new sleep starts with a clean slate: triggers and vendor codes from the previous
             // stretch must not count towards ending this one.
             wakeTriggers.clear()

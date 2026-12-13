@@ -160,6 +160,7 @@ class BleBridgeService : Service() {
                     updatedAtUtcMs = message.atUtcMs.takeIf { it > 0 } ?: System.currentTimeMillis(),
                     batteryPercent = message.batteryPercent,
                     charging = message.charging,
+                    wakeCount = message.wakeCount,
                 )
                 if (!message.sessionRunning && wakeRequested) {
                     // The watch confirmed: the button must not stay in its "finishing" state.
@@ -309,21 +310,26 @@ class BleBridgeService : Service() {
     private fun statusText(input: NotificationInput): String {
         if (!input.rich) return getString(R.string.bridge_text)
         if (wakeRequested) return getString(R.string.bridge_status_waking)
-        // A charging watch shows a different icon: "on the charger" is the one state that also explains
-        // why tracking is not running.
+        val live = input.live
+        // A battery number is only worth printing while the watch is talking to us: the stored one is
+        // whatever the phone last heard, which can be a day old while looking perfectly live.
         val battery = when {
-            input.live?.batteryPercent == null -> getString(R.string.bridge_status_battery_unknown)
-            input.live.charging -> getString(R.string.bridge_status_battery_charging, "${input.live.batteryPercent}%")
-            else -> getString(R.string.bridge_status_battery, "${input.live.batteryPercent}%")
+            !input.linked -> getString(R.string.bridge_status_battery_no_link)
+            live?.batteryPercent == null -> getString(R.string.bridge_status_battery_unknown)
+            live.charging -> getString(R.string.bridge_status_battery_charging, "${live.batteryPercent}%")
+            else -> getString(R.string.bridge_status_battery, "${live.batteryPercent}%")
         }
         val link = when {
             !input.linked -> getString(R.string.bridge_status_no_link)
             input.sync -> getString(R.string.bridge_status_synced)
             else -> getString(R.string.bridge_status_link_only)
         }
+        val wakeCount = live?.wakeCount ?: 0
         val sleep = when {
-            input.live?.asleep == true -> getString(R.string.bridge_status_asleep)
-            input.live?.sessionRunning == true -> getString(R.string.bridge_status_tracking)
+            live?.asleep == true && wakeCount > 0 ->
+                getString(R.string.bridge_status_asleep_woke, wakeCount.toString())
+            live?.asleep == true -> getString(R.string.bridge_status_asleep)
+            live?.sessionRunning == true -> getString(R.string.bridge_status_tracking)
             else -> getString(R.string.bridge_status_idle)
         }
         return getString(R.string.bridge_status_line, battery, link, sleep)

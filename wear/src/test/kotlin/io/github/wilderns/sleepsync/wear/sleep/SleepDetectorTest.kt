@@ -285,6 +285,59 @@ class SleepDetectorTest {
     }
 
     @Test
+    fun `a wake-up is recorded inside one night instead of splitting it`() {
+        // The real night: 21:00-21:26, 21:26-22:15, 22:35-00:18, 00:37-07:41 were four sessions for
+        // one night's sleep. A wake-up must leave a mark and nothing more.
+        val detector = SleepDetector()
+        detector.feed(start, 60 * minute, noiseAmplitude = 0.02f)
+        assertTrue(detector.asleep)
+
+        detector.feed(start + 60 * minute, 7 * minute, noiseAmplitude = 3.0f, bpm = 80)
+        assertFalse("Sustained movement is still a wake-up", detector.asleep)
+        assertEquals(1, detector.wakeCount)
+
+        // Fell asleep again: the night continues, and its onset is still where it began.
+        detector.feed(start + 70 * minute, 40 * minute, noiseAmplitude = 0.02f)
+        assertTrue("The wearer fell asleep again", detector.asleep)
+        assertEquals("The night still starts where it started", start, detector.firstAsleepSinceMs)
+
+        val session = detector.buildSession("night", start, start + 110 * minute)
+        assertEquals("One night, one wake-up", 1, session.wakeCount)
+        assertEquals(1, session.awakeSpans.size)
+        assertTrue("Awake time lost: ${session.awakeMs}", session.awakeMs >= 5 * minute)
+        assertEquals("Sleep onset lost", start, session.asleepStartUtcMs)
+        assertTrue("Sleep time lost: ${session.asleepMs}", session.asleepMs >= 90 * minute)
+    }
+
+    @Test
+    fun `a night finished while awake still reports the open wake-up`() {
+        val detector = SleepDetector()
+        detector.feed(start, 60 * minute, noiseAmplitude = 0.02f)
+        detector.feed(start + 60 * minute, 6 * minute, noiseAmplitude = 3.0f, bpm = 80)
+        assertFalse(detector.asleep)
+
+        val session = detector.buildSession("morning", start, start + 66 * minute)
+
+        assertEquals(1, session.wakeCount)
+        assertEquals(1, session.awakeSpans.size)
+        assertTrue("The open wake-up must be closed at the end: ${session.awakeMs}", session.awakeMs >= 5 * minute)
+    }
+
+    @Test
+    fun `wake-ups accumulate across one night`() {
+        val detector = SleepDetector()
+        detector.feed(start, 60 * minute, noiseAmplitude = 0.02f)
+        detector.feed(start + 60 * minute, 6 * minute, noiseAmplitude = 3.0f, bpm = 80)
+        detector.feed(start + 70 * minute, 60 * minute, noiseAmplitude = 0.02f)
+        detector.feed(start + 130 * minute, 6 * minute, noiseAmplitude = 3.0f, bpm = 80)
+
+        assertEquals(2, detector.wakeCount)
+        val session = detector.buildSession("night", start, start + 136 * minute)
+        assertEquals(2, session.awakeSpans.size)
+        assertTrue("Both wake-ups must count: ${session.awakeMs}", session.awakeMs >= 10 * minute)
+    }
+
+    @Test
     fun `missing samples keep sleep going instead of waking it up`() {
         val detector = SleepDetector()
         detector.feed(start, 30 * minute, noiseAmplitude = 0.02f)

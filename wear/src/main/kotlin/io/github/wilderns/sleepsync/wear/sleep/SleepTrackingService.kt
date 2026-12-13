@@ -70,6 +70,7 @@ class SleepTrackingService : LifecycleService() {
     private var motionCount = 0
     private var pulseCount = 0
     private var powerReceiverRegistered = false
+    private var lastPulseSeen = 0
 
     /**
      * Scope that is not tied to the service lifecycle.
@@ -98,6 +99,21 @@ class SleepTrackingService : LifecycleService() {
                 "epochs=${activeDetector?.epochCount()}",
         )
         applyDetectedState()
+        // Staying awake inside the window ends the night; stirring inside it does not. Fifteen
+        // minutes of confirmed awake time is a morning, three minutes of turning over is not.
+        val awakeDetector = detector
+        if (awakeDetector != null && !awakeDetector.asleep && TrackingState.running.value &&
+            !insideSleepWindow()
+        ) {
+            val awakeMs = awakeDetector.awakeTotalMs(now)
+            if (awakeMs >= SESSION_END_AWAKE_MS) {
+                trace("awake for ${awakeMs / 60_000} min, finishing the night")
+                StopState(this).suppressAutoStartUntil(now + REARM_MINUTES * 60_000L)
+                trace("auto start in $REARM_MINUTES min (not a manual stop)")
+                stopTracking(reason = getString(R.string.status_sleep_finished))
+                return
+            }
+        }
         // Keeps the Home Assistant minute counter fresh without publishing on every heartbeat.
         if (TrackingState.running.value) publishDetectedState()
         // A state that never reached Home Assistant gets another chance while the service runs.
@@ -111,8 +127,16 @@ class SleepTrackingService : LifecycleService() {
             return
         }
         logBatteryOnceInAWhile()
+        // Pulse samples are the part of a night nobody can see afterwards without a line in the trace:
+        // a window that collects nothing looks exactly like one that was never opened.
+        val pulseTotal = activeDetector?.pulseCount() ?: 0
+        if (pulseTotal != lastPulseSeen) {
+            trace("pulse samples +${pulseTotal - lastPulseSeen} (total $pulseTotal)")
+            lastPulseSeen = pulseTotal
+        }
         if (now - lastHeartWindowMs >= HEART_WINDOW_PERIOD_MS) {
             lastHeartWindowMs = now
+            trace("heart window opened (pulses so far $pulseTotal)")
             collector?.openHeartWindow()
         }
         scheduleHeartbeat()
@@ -296,6 +320,7 @@ class SleepTrackingService : LifecycleService() {
         publishHa(false, null, 0)
         lastHeartbeatMs = 0L
         lastHeartWindowMs = 0L
+        lastPulseSeen = 0
         dndReasserts = 0
         heartbeat()
         TrackingState.status.value = when {
@@ -322,6 +347,21 @@ class SleepTrackingService : LifecycleService() {
      * away instead of running until the window closes, and auto start is suppressed for the rest of
      * the window so the schedule does not begin a second session the same morning.
      */
+    /**
+     * True while the configured sleep window is open.
+     *
+     * Inside the window a night is one session: the window end finishes it, and a wake-up is only a
+     * mark on it. The real night of 12-13 December had four wake-ups that lasted 14, 44, 36 minutes
+     * and produced four sessions; the 44- and 36-minute ones are exactly why a plain "awake for fifteen
+     * minutes ends the night" rule is not enough. Outside the window, or with no schedule at all,
+     * staying awake for [SESSION_END_AWAKE_MS] is what ends the session.
+     */
+    private fun insideSleepWindow(): Boolean {
+        val schedule = SleepScheduleStore(this).load()
+        if (!schedule.enabled) return false
+        return ScheduleWindow.isWithin(schedule, SleepScheduler.currentMinuteOfDay())
+    }
+
     private fun applyDetectedState() {
         val activeDetector = detector ?: return
         if (activeDetector.asleep == lastAsleep) return
@@ -337,21 +377,15 @@ class SleepTrackingService : LifecycleService() {
         publishDetectedState()
 
         if (wasAsleep && !lastAsleep) {
-            // Ending here is the app's decision, not the user's, so it must not be recorded as a manual
-            // stop: that marker blocks auto start until the window ends, which is how one false wake-up
-            // at 22:03 left the rest of the night untracked. A real wake-up does deserve a re-check:
-            // the wearer may have only turned over and be asleep again twenty minutes later.
-            val sleptMs = activeDetector.asleepTotalMs
-            trace("sleep finished by wake-up, slept ${sleptMs / 60_000} min")
-            if (sleptMs >= SleepDetector.QUIET_TO_SLEEP_MS) {
-                // A cooldown, not a manual-stop marker: the schedule may start again after it, and the
-                // immediate restart that used to follow a finish is what the scheduler now delays.
-                StopState(this).suppressAutoStartUntil(
-                    System.currentTimeMillis() + REARM_MINUTES * 60_000L,
-                )
-                trace("auto start in $REARM_MINUTES min (not a manual stop)")
-            }
-            stopTracking(reason = getString(R.string.status_sleep_finished))
+            // A wake-up is recorded, not obeyed. Ending the session here is what split one real night
+            // into four: 21:00-21:26, 21:26-22:15, 22:35-00:18, 00:37-07:41. The night now continues
+            // while the wearer is only stirring; heartbeat decides when being awake has lasted long
+            // enough to be a morning (SESSION_END_AWAKE_MS).
+            trace("woke up inside the night #${activeDetector.wakeCount}, session continues")
+            TrackingState.status.value = getString(R.string.status_awake_tracking)
+        } else if (!wasAsleep && lastAsleep) {
+            trace("fell asleep again, session continues")
+            TrackingState.status.value = getString(R.string.status_recording)
         }
     }
 
@@ -382,7 +416,8 @@ class SleepTrackingService : LifecycleService() {
         val since = activeDetector?.asleepSinceMs
         val battery = BatteryLevel.percent(this)
         val charging = ChargingState.isCharging(this)
-        val key = listOf(running, asleep, since, battery, charging)
+        val wakes = activeDetector?.wakeCount ?: 0
+        val key = listOf(running, asleep, since, battery, charging, wakes)
         if (key == lastLiveStateKey) return
         lastLiveStateKey = key
         val state = LiveSleepState(
@@ -393,6 +428,7 @@ class SleepTrackingService : LifecycleService() {
             updatedAtUtcMs = System.currentTimeMillis(),
             batteryPercent = battery,
             charging = charging,
+            wakeCount = wakes,
         )
         // The BLE bridge is the primary path: the watch has no internet of its own any more.
         val bridgeState = BridgeMessage.State(
@@ -403,6 +439,7 @@ class SleepTrackingService : LifecycleService() {
             atUtcMs = state.updatedAtUtcMs,
             batteryPercent = battery,
             charging = charging,
+            wakeCount = wakes,
         )
         // Remembered so a reconnect can replay it: a snapshot sent while the phone was away would
         // otherwise be lost, and the phone's live card stayed a day old because of exactly that.
@@ -707,6 +744,15 @@ class SleepTrackingService : LifecycleService() {
 
         /** How long after a wake-up ended a night the window is checked again. */
         private const val REARM_MINUTES = 20
+
+        /**
+         * How long the wearer has to stay awake, outside the sleep window, before the night is over.
+         *
+         * Inside the window the night is one session whatever happens, so a wake-up at 03:00 does not
+         * break it in two. Outside it — a manually started session, or a wake-up after the window has
+         * closed — this is what ends the session. Fifteen minutes is the value the wearer picked.
+         */
+        private const val SESSION_END_AWAKE_MS = 15 * 60_000L
         private const val TRACE_FILE = "sleep_trace.txt"
 
         /** Upper bound for delivering a finished session; not held during tracking. */

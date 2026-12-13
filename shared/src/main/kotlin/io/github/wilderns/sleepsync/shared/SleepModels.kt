@@ -34,6 +34,8 @@ data class LiveSleepState(
     val batteryPercent: Int? = null,
     /** True while the watch sits on the charger; tracking is blocked in that state. */
     val charging: Boolean = false,
+    /** Confirmed wake-ups so far in the current session; the night is not split by them. */
+    val wakeCount: Int = 0,
 )
 
 /**
@@ -75,6 +77,17 @@ enum class SleepStage { AWAKE, LIGHT, DEEP, REM }
 @Serializable
 data class HeartRateSample(val timestampUtcMs: Long, val bpm: Int)
 
+/**
+ * A stretch of confirmed being awake inside one night.
+ *
+ * A night is one session even when the wearer wakes up for a few minutes: those stretches are kept
+ * here so the fact of a wake-up is recorded without splitting the night into several sessions.
+ */
+@Serializable
+data class AwakeSpan(val startUtcMs: Long, val endUtcMs: Long) {
+    val durationMs: Long get() = (endUtcMs - startUtcMs).coerceAtLeast(0)
+}
+
 @Serializable
 data class SleepStageSegment(
     val stage: SleepStage,
@@ -100,11 +113,24 @@ data class SleepSession(
     val asleepEndUtcMs: Long? = null,
     /** Total detected sleep time inside the window; 0 when sleep was never confirmed. */
     val asleepMs: Long = 0,
+    /**
+     * Confirmed awake time inside this session. A brief wake-up leaves [asleepMs] evidence and does
+     * not start a new session, so the night stays one card with "woke up 3 times" on it.
+     */
+    val awakeMs: Long = 0,
+    /** Number of confirmed wake-ups inside the session. */
+    val wakeCount: Int = 0,
+    /** Where each of those wake-ups happened. */
+    val awakeSpans: List<AwakeSpan> = emptyList(),
 ) {
     val durationMs: Long get() = endUtcMs - startUtcMs
 
     /** True for sessions recorded before sleep detection was introduced. */
     val hasStages: Boolean get() = segments.isNotEmpty()
+
+    /** True for sessions recorded before a night could contain wake-ups. */
+    val hasWakes: Boolean get() = wakeCount > 0 || awakeSpans.isNotEmpty()
+
 
     val timeInStageMs: Map<SleepStage, Long>
         get() = segments.groupBy { it.stage }.mapValues { (_, v) -> v.sumOf { it.durationMs } }
