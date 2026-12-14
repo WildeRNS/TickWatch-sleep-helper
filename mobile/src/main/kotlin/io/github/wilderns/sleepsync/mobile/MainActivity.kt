@@ -1,10 +1,16 @@
 package io.github.wilderns.sleepsync.mobile
 
+import android.Manifest
 import android.app.TimePickerDialog
 import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -76,6 +82,16 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private fun requiredPermissions(): List<String> = buildList {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        add(Manifest.permission.BLUETOOTH_SCAN)
+        add(Manifest.permission.BLUETOOTH_CONNECT)
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        add(Manifest.permission.POST_NOTIFICATIONS)
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MobileApp() {
@@ -95,6 +111,16 @@ fun MobileApp() {
     LaunchedEffect(Unit) { BridgeUiPrefs.load(context) }
     val publisher = remember { HomeAssistantPublisher.get(context) }
     LaunchedEffect(Unit) { publisher.start() }
+    // The bridge is a scanning GATT central and posts an ongoing notification: on a fresh install
+    // nothing else asks for these grants, and the card would just say the watch is not linked.
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { BleBridgeService.start(context) }
+    LaunchedEffect(Unit) {
+        val missing = requiredPermissions()
+            .filter { ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isNotEmpty()) permissionLauncher.launch(missing.toTypedArray())
+    }
     // Foreground start is allowed here, which is why the bridge is (re)started from the UI as well.
     LaunchedEffect(Unit) { BleBridgeService.start(context) }
 

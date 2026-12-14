@@ -107,6 +107,13 @@ fun WearApp() {
         TrackingState.status.value = if (motion) grantedStatus else missingStatus
     }
 
+    // Ask on first screen, not only when tracking starts: the bridge needs its grants to advertise.
+    LaunchedEffect(Unit) {
+        val missing = requiredPermissions()
+            .filter { ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isNotEmpty()) permissionLauncher.launch(missing.toTypedArray())
+    }
+
     fun persist(updated: SleepSchedule) {
         schedule = updated
         coordinator.apply(updated)
@@ -372,5 +379,11 @@ private fun requiredPermissions(): List<String> = buildList {
     // No BODY_SENSORS: the tracker no longer reads the pulse, and that permission carries a
     // "foreground" app-op that fails sensor registration in the background without a clear error.
     add(Manifest.permission.ACTIVITY_RECOGNITION)
+    // The BLE bridge starts from the Application, long before any tracking session: on a fresh
+    // install nothing else asks for these, and the peripheral then stays down with only a log line.
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        add(Manifest.permission.BLUETOOTH_CONNECT)
+        add(Manifest.permission.BLUETOOTH_ADVERTISE)
+    }
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) add(Manifest.permission.POST_NOTIFICATIONS)
 }
