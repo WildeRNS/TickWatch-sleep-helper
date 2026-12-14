@@ -48,6 +48,8 @@
     <string name="bridge_status_battery">🔋 %1$s</string>
     <string name="bridge_status_battery_charging">⚡ %1$s</string>
     <string name="bridge_status_battery_unknown">🔋 —</string>
+    <string name="bridge_status_battery_aged">🔋 %1$s · станом на %2$s</string>
+    <string name="bridge_status_stale">станом на %1$s</string>
     <string name="bridge_status_synced">🔗 Синхронізовано</string>
     <string name="bridge_status_link_only">🔗 Зв’язок, синх. вимк.</string>
     <string name="bridge_status_no_link">📴 Немає зв’язку</string>

@@ -86,6 +86,11 @@
             </intent-filter>
         </receiver>
 
+        <!-- Wakes the app in Doze so the phone's charge reading does not freeze between sessions. -->
+        <receiver
+            android:name=".ble.StatusRefreshReceiver"
+            android:exported="false" />
+
         <receiver
             android:name=".schedule.ScheduleReceiver"
             android:exported="false">

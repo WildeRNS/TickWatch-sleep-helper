@@ -16,6 +16,7 @@ import io.github.wilderns.sleepsync.shared.ble.QuietSync
 import io.github.wilderns.sleepsync.shared.ble.QuietSnapshot
 import io.github.wilderns.sleepsync.shared.ble.ScheduleStamp
 import io.github.wilderns.sleepsync.wear.ble.BleBridgeServer
+import io.github.wilderns.sleepsync.wear.ble.StatusRefresh
 import io.github.wilderns.sleepsync.wear.schedule.ChargingState
 import io.github.wilderns.sleepsync.wear.schedule.ScheduleCoordinator
 import io.github.wilderns.sleepsync.wear.sleep.SleepTrackingService
@@ -72,6 +73,19 @@ class BridgeApp : Application() {
         registerQuietReceiver()
         registerPowerReceiver()
         startStatusRefresh()
+        StatusRefresh.schedule(this)
+    }
+
+    /**
+     * Entry point for the Doze-exempt alarm: the process may have just been created by it.
+     *
+     * Bringing the server up is what matters here — the phone connects and the connect handler replays
+     * the state — but sending straight away covers an already-connected link.
+     */
+    fun publishStatusNow() {
+        Log.i(TAG, "Status refresh woke the app")
+        BleBridgeServer.get(this).start()
+        resendLiveState()
     }
 
     /**

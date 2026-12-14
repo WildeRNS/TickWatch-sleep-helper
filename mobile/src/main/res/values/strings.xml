@@ -48,6 +48,8 @@
     <string name="bridge_status_battery">🔋 %1$s</string>
     <string name="bridge_status_battery_charging">⚡ %1$s</string>
     <string name="bridge_status_battery_unknown">🔋 —</string>
+    <string name="bridge_status_battery_aged">🔋 %1$s · as of %2$s</string>
+    <string name="bridge_status_stale">as of %1$s</string>
     <string name="bridge_status_synced">🔗 Synced</string>
     <string name="bridge_status_link_only">🔗 Linked, sync off</string>
     <string name="bridge_status_no_link">📴 No link</string>

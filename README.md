@@ -404,7 +404,7 @@ device at the same time.
 
 | What | Result |
 |---|---|
-| `./gradlew assembleDebug testDebugUnitTest` | BUILD SUCCESSFUL, 22 unit tests green (detector, schedule window, silent-mode state machine) |
+| `./gradlew assembleDebug testDebugUnitTest` | BUILD SUCCESSFUL, 69 unit tests green (detector, schedule window, silent-mode state machine, bridge protocol, schedule stamps, status-line forms) |
 | Install on TicWatch Pro 5 (API 33) | `install -r` success, permissions granted via `pm grant`, `DND access granted: true` |
 | Sensor mode | `Significant-motion trigger armed=true; accelerometer only inside 45 s bursts`; vendor sleep sensors registered **non-wake-up** (they cannot wake the AP) |
 | Sleep confirmed with no accelerometer samples at all | session 11:11:23 → `11:25:16 detected asleep=true` from a heartbeat `poll()` (`epochs=10`): the 10-minute quiet rule needs no sample stream |
@@ -436,6 +436,8 @@ from the watch itself rather than from an adb-polluted window.
 | Phone bridge start denial | `ForegroundServiceStartNotAllowedException: startForegroundService() not allowed … BleBridgeService` → fixed with the alarm keep-alive + `BOOT_COMPLETED` receiver |
 | Schedule restored after the test | `Next start in 744 min`, `sleep_schedule.xml` = 21:00→08:00, silent 21:00→09:00, no session running |
 | Notification status line | `🔋 75% · 🔗 Синхронізовано · ⏸ Не відслідковується`; with the watch bridge stopped it became `📴 Немає зв'язку` and the charge was still the last reported one |
+| Pulse without a permission | `SensorService: Tried enabling a sensor (psp_hr Wakeup) without holding android.permission.BODY_SENSORS`, in the app `Heart-rate window opened: registered=false`; after `pm grant` on both permissions — `registered=true, wakeup=true` |
+| An alarm that survives Doze | `dumpsys alarm` → `tag=*walarm*:.../.wear.ble.StatusRefreshReceiver`, `device_idle=--`, `+29m35s` to the next firing |
 | Charge that stays fresh | phone showed `⚡ 100%` while the watch really had 96%; after the fix the first connect published `🔋 94%` with no bolt, `dumpsys battery set level 88` went out as `Status published after the throttle: 88%` and the phone showed `🔋 88%`, `dumpsys battery reset` brought back `🔋 94%` |
 | Stale state after a watch restart | the phone kept showing "tracking" for a session that had ended; the bridge now re-publishes the live truth on connect, and the row flipped to `⏸` with a fresh `🔋 83%` |
 | Notification wake action | the action intent reached the service (`Asked the watch to finish the session`), the queued `WakeRequest` was delivered on reconnect and the watch logged `Wake requested, but no session is running` — correct, the watch was charging |
@@ -475,7 +477,18 @@ from the watch itself rather than from an adb-polluted window.
   `EXTRA_PLUGGED != 0` (AC/USB/Wireless/Dock) or status `CHARGING`/`FULL`, plus a once-a-minute check
   during the session in case an event was missed.
 
-## Localization
+- **A night without pulse and without stirrings was a revoked permission, not the detector.** After the
+  package rename `BODY_SENSORS` and `ACTIVITY_RECOGNITION` were never granted again: the sensors exist, so
+  `hasHeartRate=true`, yet `registerListener` returned `false`, every PPG window closed with `0 beats` and
+  the significant-motion trigger never armed — nine hours recorded `wakeCount=0`. A session now writes
+  `missingPerms=...` into the trace, and a failed registration is logged with the permission it needs.
+- **The charge froze because neither a coroutine nor a broadcast runs in Doze.** `delay()` counts uptime,
+  not wall time, and `ACTION_BATTERY_CHANGED` does not wake the CPU either; the phone showed a twenty-minute
+  old value under the word "synced". The watch now has a `setAndAllowWhileIdle` alarm every 30 minutes (the
+  one timer Android honours while idle) and the phone prints the reading time: `🔋 39% · as of 08:56`. The
+  phrasing decision lives in `BridgeStatus` with seven unit tests.
+
+## Localisation
 
 | File | Language |
 |---|---|

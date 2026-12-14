@@ -319,27 +319,53 @@ class BleBridgeService : Service() {
         val live = input.live
         // A battery number is only worth printing while the watch is talking to us: the stored one is
         // whatever the phone last heard, which can be a day old while looking perfectly live.
-        val battery = when {
-            !input.linked -> getString(R.string.bridge_status_battery_no_link)
-            live?.batteryPercent == null -> getString(R.string.bridge_status_battery_unknown)
-            live.charging -> getString(R.string.bridge_status_battery_charging, "${live.batteryPercent}%")
-            else -> getString(R.string.bridge_status_battery, "${live.batteryPercent}%")
+        // The watch dozes between sessions, so the number can be tens of minutes old while the link
+        // itself is healthy. A reading time stays truthful however late the line is redrawn, which a
+        // "minutes ago" counter would not: it only ticks when something else refreshes the notification.
+        val readingAgeMinutes = live
+            ?.let { ((System.currentTimeMillis() - it.updatedAtUtcMs) / 60_000L).toInt() }
+            ?.coerceAtLeast(0)
+            ?: 0
+        val battery = when (BridgeStatus.batteryForm(input.linked, live?.batteryPercent, live?.charging == true, readingAgeMinutes)) {
+            BatteryForm.NO_LINK -> getString(R.string.bridge_status_battery_no_link)
+            BatteryForm.UNKNOWN -> getString(R.string.bridge_status_battery_unknown)
+            BatteryForm.AGED -> getString(
+                R.string.bridge_status_battery_aged,
+                "${live?.batteryPercent}%",
+                clockTime(live?.updatedAtUtcMs ?: System.currentTimeMillis()),
+            )
+            BatteryForm.CHARGING -> getString(R.string.bridge_status_battery_charging, "${live?.batteryPercent}%")
+            BatteryForm.PLAIN -> getString(R.string.bridge_status_battery, "${live?.batteryPercent}%")
         }
         val link = when {
             !input.linked -> getString(R.string.bridge_status_no_link)
             input.sync -> getString(R.string.bridge_status_synced)
             else -> getString(R.string.bridge_status_link_only)
         }
-        val wakeCount = live?.wakeCount ?: 0
-        val sleep = when {
-            live?.asleep == true && wakeCount > 0 ->
-                getString(R.string.bridge_status_asleep_woke, wakeCount.toString())
-            live?.asleep == true -> getString(R.string.bridge_status_asleep)
-            live?.sessionRunning == true -> getString(R.string.bridge_status_tracking)
-            else -> getString(R.string.bridge_status_idle)
+        val sleep = when (
+            BridgeStatus.sleepForm(
+                linked = input.linked,
+                sessionRunning = live?.sessionRunning == true,
+                asleep = live?.asleep == true,
+                wakeCount = live?.wakeCount ?: 0,
+                ageMinutes = readingAgeMinutes,
+            )
+        ) {
+            SleepForm.STALE -> getString(
+                R.string.bridge_status_stale,
+                clockTime(live?.updatedAtUtcMs ?: System.currentTimeMillis()),
+            )
+            SleepForm.ASLEEP_WOKE -> getString(R.string.bridge_status_asleep_woke, "${live?.wakeCount}")
+            SleepForm.ASLEEP -> getString(R.string.bridge_status_asleep)
+            SleepForm.TRACKING -> getString(R.string.bridge_status_tracking)
+            SleepForm.IDLE -> getString(R.string.bridge_status_idle)
         }
         return getString(R.string.bridge_status_line, battery, link, sleep)
     }
+
+    /** Local wall-clock time of a reading, for the "as of" suffix. */
+    private fun clockTime(utcMs: Long): String =
+        java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(utcMs))
 
     private fun refreshNotification(input: NotificationInput = currentInput()) {
         val manager = getSystemService(NotificationManager::class.java)
@@ -368,6 +394,7 @@ class BleBridgeService : Service() {
         private const val RC_OPEN = 3000
         private const val RC_WAKE = 3001
         private const val WAKE_TIMEOUT_MS = 60_000L
+
 
         /** Notification action: finish the running night from the phone. */
         const val ACTION_WAKE = "io.github.wilderns.sleepsync.mobile.WAKE"

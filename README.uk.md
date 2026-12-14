@@ -400,7 +400,7 @@ adb install -r mobile/build/outputs/apk/debug/mobile-debug.apk
 
 | Що | Результат |
 |---|---|
-| `./gradlew assembleDebug testDebugUnitTest` | BUILD SUCCESSFUL, 22 юніт-тести зелені (детектор, вікно розкладу, стан-машина беззвучного режиму) |
+| `./gradlew assembleDebug testDebugUnitTest` | BUILD SUCCESSFUL, 69 юніт-тестів зелені (детектор, вікно розкладу, стан-машина беззвучного режиму, протокол моста, печатки розкладу, форми рядка стану) |
 | Встановлення на TicWatch Pro 5 (API 33) | `install -r` успішно, дозволи через `pm grant`, `DND access granted: true` |
 | Режим сенсорів | `Significant-motion trigger armed=true; accelerometer only inside 45 s bursts`; вендорні сенсори сну — **non-wakeup** (процесор не будять) |
 | Сон підтверджено без жодного відліку акселерометра | сесія 11:11:23 → `11:25:16 detected asleep=true` з heartbeat `poll()` (`epochs=10`): правило «10 хвилин тиші» не потребує потоку відліків |
@@ -432,6 +432,8 @@ adb install -r mobile/build/outputs/apk/debug/mobile-debug.apk
 | Відмова старту мосту на телефоні | `ForegroundServiceStartNotAllowedException: startForegroundService() not allowed … BleBridgeService` → виправлено будильником-keep-alive і `BOOT_COMPLETED`-ресивером |
 | Розклад відновлено після тесту | `Next start in 744 min`, `sleep_schedule.xml` = 21:00→08:00, беззвучний 21:00→09:00, сесій не запущено |
 | Рядок стану у сповіщенні | `🔋 75% · 🔗 Синхронізовано · ⏸ Не відслідковується`; із зупиненим мостом стало `📴 Немає зв'язку`, заряд лишився останнім відомим |
+| Пульсометр без дозволу | `SensorService: Tried enabling a sensor (psp_hr Wakeup) without holding android.permission.BODY_SENSORS`, у застосунку `Heart-rate window opened: registered=false`; після `pm grant BODY_SENSORS` і `ACTIVITY_RECOGNITION` — `registered=true, wakeup=true` |
+| Будильник у Doze | `dumpsys alarm` → `tag=*walarm*:.../.wear.ble.StatusRefreshReceiver`, `device_idle=--`, `+29m35s` до спрацювання |
 | Свіжий заряд | телефон показував `⚡ 100%`, тоді як на годиннику було 96%; після виправлення перше підключення дало `🔋 94%` без блискавки, `dumpsys battery set level 88` пішов як `Status published after the throttle: 88%` і телефон показав `🔋 88%`, а `dumpsys battery reset` повернув `🔋 94%` |
 | Застарілий стан після перезапуску годинника | телефон показував «відслідковується» для сесії, яка вже скінчилась; тепер міст при підключенні надсилає справжній стан, і рядок став `⏸` зі свіжим `🔋 83%` |
 | Кнопка «Я проснувся» | інтент дії дійшов до сервісу (`Asked the watch to finish the session`), `WakeRequest` з черги доставлено після перепідключення, годинник залогував `Wake requested, but no session is running` — правильно, годинник був на зарядці |
@@ -469,6 +471,18 @@ adb install -r mobile/build/outputs/apk/debug/mobile-debug.apk
   дивиться на `EXTRA_STATUS`, а живлення визначається `EXTRA_PLUGGED`. Після системного перезапуску
   сервіс стартував на зарядці. Тепер «на зарядці» = `EXTRA_PLUGGED != 0` (AC/USB/Wireless/Dock) або
   статус `CHARGING`/`FULL`, плюс раз на хвилину перевірка під час сесії на випадок пропущеної події.
+
+- **Ніч без пульсу й без ворушінь — це відкликані дозволи, а не детектор.** Після перейменування
+  пакета `BODY_SENSORS` і `ACTIVITY_RECOGNITION` лишились незаданими: сенсори присутні, тому
+  `hasHeartRate=true`, але `registerListener` повертав `false`, вікна PPG закривались із `0 beats`, а
+  `significant motion` не озброювався — сесія 9 годин мала `wakeCount=0`. Тепер старт сесії пише в
+  трасу `missingPerms=...`, а невдала реєстрація логується як помилка з назвою дозволу.
+- **Заряд у шторці застигав, бо корутина й broadcast не працюють у Doze.** `delay()` у `BridgeApp`
+  рахує uptime, а не настінний час, і `ACTION_BATTERY_CHANGED` теж не будить процесор; телефон показував
+  значення 20-хвилинної давності під написом «Синхронізовано». Тепер на годиннику є
+  `setAndAllowWhileIdle`-будильник кожні 30 хв (єдиний таймер, який Android виконує в Doze), а телефон
+  друкує час зчитування: `🔋 39% · станом на 08:56`. Рішення про форму рядка винесено в `BridgeStatus`
+  і покрито сімома юніт-тестами.
 
 ## Локалізація
 

@@ -329,10 +329,19 @@ class SleepTrackingService : LifecycleService() {
             auto -> getString(R.string.status_recording_auto)
             else -> getString(R.string.status_recording)
         }
-        Log.i(TAG, "Tracking started (auto=$auto), accelerometer=$started, heartRate=${newCollector.hasHeartRate}")
+        val missingPermissions = newCollector.missingSensorPermissions(this)
+        if (missingPermissions.isNotEmpty()) {
+            Log.w(TAG, "Sensor permissions missing: ${missingPermissions.joinToString()}")
+        }
+        Log.i(
+            TAG,
+            "Tracking started (auto=$auto), accelerometer=$started, heartRate=${newCollector.hasHeartRate}, " +
+                "missingPermissions=${missingPermissions.joinToString()}",
+        )
         trace(
             "start auto=$auto eventDriven=${newCollector.isEventDriven} " +
-                "accel=${newCollector.hasAccelerometer} hr=${newCollector.hasHeartRate}",
+                "accel=${newCollector.hasAccelerometer} hr=${newCollector.hasHeartRate} " +
+                "missingPerms=${missingPermissions.joinToString()}",
         )
     }
 
