@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -17,6 +19,24 @@ android {
         versionName = "0.1.0"
     }
 
+    // Release signing lives outside the repository: local.properties (git-ignored) names the keystore
+    // and carries its passwords. Without those lines the release build is simply unsigned, so a clean
+    // clone and CI keep working.
+    signingConfigs {
+        val props = Properties()
+        val propsFile = rootProject.file("local.properties")
+        if (propsFile.exists()) propsFile.inputStream().use { props.load(it) }
+        val store = props.getProperty("release.storeFile")?.let { rootProject.file(it) }
+        if (store != null && store.exists()) {
+            create("release") {
+                storeFile = store
+                storePassword = props.getProperty("release.storePassword")
+                keyAlias = props.getProperty("release.keyAlias")
+                keyPassword = props.getProperty("release.keyPassword")
+            }
+        }
+    }
+
     buildFeatures {
         compose = true
     }
@@ -24,6 +44,17 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    buildTypes {
+        release {
+            // No shrinking: the app is small, and a keep-rule mistake here would silently break the
+            // service or the BLE protocol after a release build only.
+            isMinifyEnabled = false
+            if (signingConfigs.names.contains("release")) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
     }
 }
 
