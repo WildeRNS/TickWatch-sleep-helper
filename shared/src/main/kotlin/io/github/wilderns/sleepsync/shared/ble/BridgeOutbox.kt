@@ -29,9 +29,14 @@ class BridgeOutbox(private val prefs: SharedPreferences) {
     private val json = Json { ignoreUnknownKeys = true }
     private val serializer = ListSerializer(Stored.serializer())
 
-    /** Queues [message] and returns the id it was given, so the caller can log or test. */
-    fun add(message: BridgeMessage, keep: Boolean = true): Int {
-        val id = nextId()
+    /**
+     * Queues [message] and returns the id it was given, so the caller can log or test.
+     *
+     * [synchronous] commits to disk before returning: a session saved from `onDestroy` has no process
+     * left to finish an asynchronous write, and losing it there means losing a whole night.
+     */
+    fun add(message: BridgeMessage, keep: Boolean = true, synchronous: Boolean = false): Int {
+        val id = nextId(synchronous)
         if (!keep) {
             // A snapshot supersedes the previous one of its own type: the current state is re-sent on
             // every reconnect anyway, and keeping each heartbeat's copy left a queue that reported
@@ -41,7 +46,7 @@ class BridgeOutbox(private val prefs: SharedPreferences) {
             return id
         }
         val updated = load().filterNot { it.first == id } + (id to BridgeMessage.encode(message))
-        write(updated)
+        write(updated, synchronous)
         if (updated.size > MAX_MESSAGES) {
             // Oldest first: a bridge that has been down for a week should not grow without a bound.
             write(updated.sortedBy { it.first }.takeLast(MAX_MESSAGES))
@@ -69,9 +74,10 @@ class BridgeOutbox(private val prefs: SharedPreferences) {
         prefs.edit().remove(KEY_MESSAGES).apply()
     }
 
-    private fun nextId(): Int {
+    private fun nextId(synchronous: Boolean = false): Int {
         val next = prefs.getInt(KEY_NEXT_ID, 1)
-        prefs.edit().putInt(KEY_NEXT_ID, if (next >= 60_000) 1 else next + 1).apply()
+        val edit = prefs.edit().putInt(KEY_NEXT_ID, if (next >= 60_000) 1 else next + 1)
+        if (synchronous) edit.commit() else edit.apply()
         return next
     }
 
@@ -95,9 +101,10 @@ class BridgeOutbox(private val prefs: SharedPreferences) {
         }
     }
 
-    private fun write(entries: List<Pair<Int, ByteArray>>) {
+    private fun write(entries: List<Pair<Int, ByteArray>>, synchronous: Boolean = false) {
         val stored = entries.map { (id, payload) -> Stored(id, Base64.encodeToString(payload, Base64.NO_WRAP)) }
-        prefs.edit().putString(KEY_MESSAGES, json.encodeToString(serializer, stored)).apply()
+        val edit = prefs.edit().putString(KEY_MESSAGES, json.encodeToString(serializer, stored))
+        if (synchronous) edit.commit() else edit.apply()
     }
 
     data class Entry(val id: Int, val payload: ByteArray)

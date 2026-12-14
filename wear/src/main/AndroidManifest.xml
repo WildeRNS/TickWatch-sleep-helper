@@ -43,10 +43,6 @@
             android:name="com.google.android.wearable"
             android:required="false" />
 
-        <meta-data
-            android:name="com.google.android.gms.version"
-            android:value="@integer/google_play_services_version" />
-
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -62,28 +58,6 @@
             android:name=".sleep.SleepTrackingService"
             android:exported="false"
             android:foregroundServiceType="health" />
-
-        <service
-            android:name=".sync.ScheduleListenerService"
-            android:exported="true"
-            tools:ignore="ExportedService">
-            <intent-filter>
-                <action android:name="com.google.android.gms.wearable.MESSAGE_RECEIVED" />
-                <data
-                    android:host="*"
-                    android:pathPrefix="/sleep/schedule"
-                    android:scheme="wear" />
-            </intent-filter>
-        </service>
-
-        <!-- Retries a sleep state that never reached Home Assistant: no Wi-Fi at the moment, no loss. -->
-        <receiver
-            android:name=".ha.HaRetryReceiver"
-            android:exported="false">
-            <intent-filter>
-                <action android:name="io.github.wilderns.sleepsync.wear.HA_RETRY" />
-            </intent-filter>
-        </receiver>
 
         <!-- Wakes the app in Doze so the phone's charge reading does not freeze between sessions. -->
         <receiver

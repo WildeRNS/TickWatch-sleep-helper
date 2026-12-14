@@ -41,7 +41,6 @@ dependencies {
     implementation(libs.androidx.lifecycle.service)
     implementation(libs.wear.compose.material3)
     implementation(libs.wear.compose.foundation)
-    implementation(libs.play.services.wearable)
     implementation(libs.health.services.client)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.coroutines.play.services)

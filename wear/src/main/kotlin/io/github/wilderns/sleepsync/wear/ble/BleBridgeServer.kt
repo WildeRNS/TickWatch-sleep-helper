@@ -31,7 +31,6 @@ import io.github.wilderns.sleepsync.shared.ble.BleIds
 import io.github.wilderns.sleepsync.shared.ble.BridgeJson
 import io.github.wilderns.sleepsync.shared.ble.BridgeMessage
 import io.github.wilderns.sleepsync.wear.TrackingState
-import io.github.wilderns.sleepsync.wear.sync.PendingQueue
 import java.util.UUID
 
 /**
@@ -191,10 +190,13 @@ class BleBridgeServer private constructor(context: Context) {
     }
 
     /** Queue a message and try to deliver it right away. */
-    fun send(message: BridgeMessage) {
-        outbox.add(message, keep = message is BridgeMessage.Session)
+    fun send(message: BridgeMessage, synchronous: Boolean = false) {
+        outbox.add(message, keep = message is BridgeMessage.Session, synchronous = synchronous)
         flush()
     }
+
+    /** How many messages still wait for the phone; the watch UI shows this as "not sent". */
+    fun pending(): Int = outbox.pendingCount()
 
     /** Push whatever is in the outbox to the connected phone. */
     fun flush() {
@@ -466,21 +468,19 @@ class BleBridgeServer private constructor(context: Context) {
             if (message is BridgeMessage.Ack) {
                 val acknowledged = outbox.all().firstOrNull { it.id == message.messageId }
                 outbox.remove(message.messageId)
-                // An acknowledged session is stored on the phone, so it must also leave the Data
-                // Layer queue: otherwise the watch keeps reporting a night as "not sent" forever.
+                // An acknowledged session is stored on the phone; the outbox is the queue, so the
+                // pending counter and the "synced" mark follow its size directly.
                 acknowledged?.let { entry ->
                     val bridged = BridgeMessage.decode(entry.payload)
                     if (bridged is BridgeMessage.Session) {
                         val session = BridgeJson.decodeSession(bridged.payload)
                         if (session != null) {
-                            val queue = PendingQueue(appContext)
-                            queue.replace(queue.all().filterNot { it.sessionId == session.sessionId })
-                            TrackingState.pendingSessions.value = queue.size()
                             TrackingState.lastSyncMs.value = System.currentTimeMillis()
                             Log.i(TAG, "Night ${session.sessionId} reached the phone")
                         }
                     }
                 }
+                TrackingState.pendingSessions.value = outbox.pendingCount()
                 Log.i(TAG, "Phone acknowledged ${message.messageId}, ${outbox.pendingCount()} left")
                 return
             }

@@ -118,18 +118,13 @@ fun MobileApp() {
 
     fun persist(updated: SleepSchedule) {
         settings.updateLocal(updated)
-        scope.launch { settings.push() }
-        // A phone without a Wear OS companion cannot reach the watch through the Data Layer at all, so
-        // the bridge carries the same edit; the stamp lets the watch tell it from a stale copy.
+        // The bridge is the only transport: a phone without a Wear OS companion cannot reach the watch
+        // any other way. The stamp lets the watch tell a fresh edit from a stale copy.
         val at = System.currentTimeMillis()
         ScheduleStamp.mark(context, at)
         BleBridgeClient.get(context).send(
             BridgeMessage.Schedule(schedule = updated, atUtcMs = at, origin = BridgeMessage.ORIGIN_PHONE),
         )
-    }
-
-    LaunchedEffect(Unit) {
-        settings.request()
     }
 
     Scaffold(

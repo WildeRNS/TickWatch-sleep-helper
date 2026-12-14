@@ -13,8 +13,8 @@ Two apps in one Gradle project:
 - `:wear` — Wear OS app for the **TicWatch Pro 5** (Android 13, API 33). Reads the accelerometer and
   the firmware's own sleep sensors, decides whether the wearer is asleep (no stage classification),
   sends the finished session to the phone.
-- `:mobile` — phone app (verified on Android 15 / LineageOS 22.2). Receives sessions over the
-  Wearable Data Layer and shows sleep history.
+- `:mobile` — phone app (verified on Android 15 / LineageOS 22.2). Receives sessions over the BLE
+  bridge and shows sleep history.
 - `:shared` — shared models and the wire contract: sessions (`/sleep/session`) and the schedule
   (`/sleep/schedule/set`, `/sleep/schedule/request`, `/sleep/schedule/state`).
 
@@ -44,14 +44,14 @@ Two apps in one Gradle project:
 
    Stages are deliberately not reported: wrist accelerometer data cannot honestly support them, and
    "did I sleep, and for how long" is the question the app answers.
-4. After **Stop**, a `SleepSession` is built (start/end, detected sleep bounds, total sleep time)
-   and put into `PendingQueue` (SharedPreferences). `SleepSender` then sends it through
-   `MessageClient` to every connected node. If the phone is away, the session stays queued and
-   **Retry sending** delivers it later.
-5. On the phone, `SleepWearListenerService` (a system-bound `WearableListenerService`) receives the
-   JSON, `SleepRepository` stores it in `filesDir/sleep_sessions.json`, and a Compose screen shows
-   time in bed and detected sleep time with its start/end. Sessions recorded by
-   older builds still carry stages and are shown with their stage bars.
+4. After **Stop**, a `SleepSession` is built (start/end, detected sleep bounds, total sleep time) and
+   queued in the bridge outbox (`BridgeOutbox`, on disk, committed synchronously when the process is
+   dying). It leaves the queue only when the phone acknowledges it, so **Retry sending** and the
+   pending counter are the same mechanism. Phone away means a night waits, not a night lost.
+5. On the phone, `BleBridgeService` receives the JSON over GATT, `SleepRepository` stores it in
+   `filesDir/sleep_sessions.json`, and a Compose screen shows time in bed and detected sleep time with
+   its start/end. Sessions recorded by older builds still carry stages and are shown with their stage
+   bars.
 
 Sessions shorter than 10 minutes are not stored (protection against accidental taps).
 
@@ -111,7 +111,7 @@ Sessions shorter than 10 minutes are not stored (protection against accidental t
     ends when the window closes, the wearer stops it, the watch goes on the charger, or — outside a
     schedule, or after the window — the wearer stays awake for 15 minutes in a row;
   - **the phone sees the night live**: every start, stop and asleep/awake transition is pushed over the
-    Data Layer on `/sleep/state` and rendered as a "Right now" card — sleeping since 21:14 — without
+    BLE bridge as a `state` message and rendered as a "Right now" card — sleeping since 21:14 — without
     waiting for the finished session;
   - a small `sleep_trace.txt` in the app's private storage records the start (with the sensor mode),
     every asleep/awake transition, the vendor sleep state and the battery every 30 minutes — logcat is
@@ -331,6 +331,7 @@ Two device-side traps found while wiring this up on a LineageOS phone:
 | Kotlin | 2.5.0 (applied by AGP built-in Kotlin — no separate `kotlin-android` plugin) |
 | Compose for Wear OS | 1.7.2 |
 | Health Services client | 1.1.0 (`com.google.android.wearable.healthservices` is present on the watch firmware) |
+| Play services | not used: the Wearable Data Layer was removed, BLE is the only transport |
 
 `local.properties` holds `sdk.dir` and is not committed.
 
@@ -370,8 +371,7 @@ adb install -r mobile/build/outputs/apk/debug/mobile-debug.apk
 ```
 
 Both apps share the `io.github.wilderns.sleepsync` applicationId, which is normal for a wear+phone
-pair (same signature, Data Layer compatibility) but means they cannot be installed on the same
-device at the same time.
+pair but means they cannot be installed on the same device at the same time.
 
 ## Limitations
 

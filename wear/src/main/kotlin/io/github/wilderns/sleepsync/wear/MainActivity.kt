@@ -46,12 +46,10 @@ import io.github.wilderns.sleepsync.shared.ble.BridgeMessage
 import io.github.wilderns.sleepsync.shared.ble.QuietSync
 import io.github.wilderns.sleepsync.wear.ble.BleBridgeServer
 import io.github.wilderns.sleepsync.wear.dnd.DndController
-import io.github.wilderns.sleepsync.wear.ha.HomeAssistantPublisher
 import io.github.wilderns.sleepsync.wear.schedule.ChargingState
 import io.github.wilderns.sleepsync.wear.schedule.ScheduleCoordinator
 import io.github.wilderns.sleepsync.wear.schedule.SleepScheduler
 import io.github.wilderns.sleepsync.wear.sleep.SleepTrackingService
-import io.github.wilderns.sleepsync.wear.sync.PendingQueue
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.time.LocalTime
@@ -116,15 +114,13 @@ fun WearApp() {
     }
 
     LaunchedEffect(Unit) {
-        TrackingState.pendingSessions.value = PendingQueue(context).size()
+        TrackingState.pendingSessions.value = BleBridgeServer.get(context).pending()
         schedule = coordinator.current()
         // A finished night must reach the phone without the wearer hunting for the retry button:
         // delivery is retried as soon as the app is opened and the watch actually runs in foreground.
         if ((TrackingState.pendingSessions.value > 0) && !TrackingState.running.value) {
             runCatching { SleepTrackingService.flush(context) }
                 .onFailure { Log.w(UI_TAG, "Queue flush failed at start", it) }
-            // The app is on screen and the user is right here: a good moment for a pending publish.
-            HomeAssistantPublisher.get(context).flush()
         }
     }
 

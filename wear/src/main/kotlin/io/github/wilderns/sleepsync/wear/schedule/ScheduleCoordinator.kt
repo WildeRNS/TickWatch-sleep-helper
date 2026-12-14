@@ -6,7 +6,6 @@ import io.github.wilderns.sleepsync.shared.SleepSchedule
 import io.github.wilderns.sleepsync.shared.ble.BridgeMessage
 import io.github.wilderns.sleepsync.shared.ble.ScheduleStamp
 import io.github.wilderns.sleepsync.wear.ble.BleBridgeServer
-import io.github.wilderns.sleepsync.wear.sync.ScheduleSync
 
 /**
  * Single entry point for schedule changes on the watch: persist, recompute the alarms, show it in
@@ -36,6 +35,5 @@ class ScheduleCoordinator(context: Context) {
                 BridgeMessage.Schedule(schedule = schedule, atUtcMs = at, origin = BridgeMessage.ORIGIN_WATCH),
             )
         }.onFailure { Log.w(TAG, "Cannot send the schedule over the bridge", it) }
-        ScheduleSync(appContext).publish(schedule)
     }
 }

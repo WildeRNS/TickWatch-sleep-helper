@@ -22,7 +22,6 @@ import io.github.wilderns.sleepsync.wear.R
 import io.github.wilderns.sleepsync.wear.BatteryLevel
 import io.github.wilderns.sleepsync.wear.TrackingState
 import io.github.wilderns.sleepsync.wear.dnd.DndController
-import io.github.wilderns.sleepsync.wear.ha.HomeAssistantPublisher
 import io.github.wilderns.sleepsync.wear.schedule.ChargingState
 import io.github.wilderns.sleepsync.wear.schedule.ScheduleReceiver
 import io.github.wilderns.sleepsync.wear.schedule.SleepScheduleStore
@@ -32,9 +31,6 @@ import io.github.wilderns.sleepsync.shared.LiveSleepState
 import io.github.wilderns.sleepsync.shared.ble.BridgeJson
 import io.github.wilderns.sleepsync.shared.ble.BridgeMessage
 import io.github.wilderns.sleepsync.wear.ble.BleBridgeServer
-import io.github.wilderns.sleepsync.wear.sync.LiveStateSender
-import io.github.wilderns.sleepsync.wear.sync.PendingQueue
-import io.github.wilderns.sleepsync.wear.sync.SleepSender
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -114,7 +110,6 @@ class SleepTrackingService : LifecycleService() {
         // Keeps the Home Assistant minute counter fresh without publishing on every heartbeat.
         if (TrackingState.running.value) publishDetectedState()
         // A state that never reached Home Assistant gets another chance while the service runs.
-        HomeAssistantPublisher.get(this).flush()
         syncDndWithDetection()
         reassertDndIfOverridden()
         if (ChargingState.isCharging(this)) {
@@ -381,7 +376,6 @@ class SleepTrackingService : LifecycleService() {
      * node, so the phone never learns about the night anyway.
      */
     private fun publishHa(asleep: Boolean, sinceUtcMs: Long?, minutes: Int) {
-        HomeAssistantPublisher.get(this).publish(asleep, sinceUtcMs, minutes)
     }
 
     /** Mirrors the detector's verdict into [publishHa]. */
@@ -430,9 +424,6 @@ class SleepTrackingService : LifecycleService() {
         // otherwise be lost, and the phone's live card stayed a day old because of exactly that.
         TrackingState.liveBridgeState.value = bridgeState
         runCatching { BleBridgeServer.get(this).send(bridgeState) }
-        workScope.launch {
-            runCatching { LiveStateSender(this@SleepTrackingService).send(state) }
-        }
     }
 
     /**
@@ -524,29 +515,14 @@ class SleepTrackingService : LifecycleService() {
             "Session ${session.sessionId}: motion=${detector.motionCount()}, " +
                 "asleep=${session.asleepMs / 60_000} min of ${session.durationMs / 60_000} min",
         )
-        // Hand the night to the phone over BLE first: the phone stores it and is the only device
-        // with an internet connection. The Data Layer send below stays as a second, best-effort path.
+        // The bridge outbox is the only queue: a session leaves it when the phone acknowledges it,
+        // so "queued" and "sent" are decided by the phone's answer rather than by a local write.
+        val bridge = BleBridgeServer.get(this)
         runCatching {
-            BleBridgeServer.get(this).send(
-                BridgeMessage.Session(
-                    payload = BridgeJson.encodeSession(session),
-                ),
-            )
+            bridge.send(BridgeMessage.Session(payload = BridgeJson.encodeSession(session)))
         }.onFailure { Log.w(TAG, "Cannot hand the session to the bridge", it) }
-        val queue = PendingQueue(this)
-        queue.add(session)
-        TrackingState.pendingSessions.value = queue.size()
-        TrackingState.status.value = getString(R.string.status_sending)
-        val delivered = SleepSender(this).send(session)
-        if (delivered) {
-            val remaining = queue.all().filterNot { it.sessionId == session.sessionId }
-            queue.replace(remaining)
-            TrackingState.lastSyncMs.value = System.currentTimeMillis()
-            TrackingState.status.value = getString(R.string.status_sent)
-        } else {
-            TrackingState.status.value = getString(R.string.status_queued)
-        }
-        TrackingState.pendingSessions.value = queue.size()
+        TrackingState.pendingSessions.value = bridge.pending()
+        TrackingState.status.value = getString(R.string.status_queued)
         SleepScheduler(this).applyCurrentState()
     }
 
@@ -577,32 +553,33 @@ class SleepTrackingService : LifecycleService() {
         workScope.launch { deliverQueue() }
     }
 
-    /** Suspending body shared by the retry button and [flushAndStop]. */
+    /** Body shared by the retry button and [flushAndStop]. */
     private suspend fun deliverQueue() {
         run {
-            val queue = PendingQueue(this@SleepTrackingService)
-            val sender = SleepSender(this@SleepTrackingService)
-            val pending = queue.all()
-            if (pending.isEmpty()) {
+            val bridge = BleBridgeServer.get(this@SleepTrackingService)
+            val pending = bridge.pending()
+            if (pending == 0) {
                 TrackingState.status.value = getString(R.string.status_queue_empty)
                 return
             }
-            Log.i(TAG, "Flush: ${pending.size} queued")
+            Log.i(TAG, "Flush: $pending queued")
             acquireWakeLock(SEND_WAKE_LOCK_MS)
             val left = try {
-                pending.filterNot { sender.send(it) }
+                // Asking the bridge to flush is the whole retry: it pushes the outbox and the phone's
+                // acknowledgements shrink it, so the count comes from the same place it is stored.
+                bridge.flush()
+                bridge.pending()
             } finally {
                 releaseWakeLock()
             }
-            Log.i(TAG, "Flush: ${pending.size - left.size} sent, ${left.size} left")
-            queue.replace(left)
-            TrackingState.pendingSessions.value = left.size
-            TrackingState.status.value = if (left.isEmpty()) {
+            Log.i(TAG, "Flush: ${pending - left} sent, $left left")
+            TrackingState.pendingSessions.value = left
+            TrackingState.status.value = if (left == 0) {
                 getString(R.string.status_queue_sent)
             } else {
                 getString(R.string.status_queue_partial)
             }
-            if (left.size < pending.size) TrackingState.lastSyncMs.value = System.currentTimeMillis()
+            if (left < pending) TrackingState.lastSyncMs.value = System.currentTimeMillis()
         }
     }
 
@@ -690,9 +667,13 @@ class SleepTrackingService : LifecycleService() {
             val endMs = System.currentTimeMillis()
             if (endMs - sessionStartedAt >= MIN_SESSION_MS) {
                 val snapshot = activeDetector.buildSession(UUID.randomUUID().toString(), sessionStartedAt, endMs)
-                // The process is going away: write synchronously, apply() would be lost.
-                PendingQueue(this).add(snapshot, synchronous = true)
-                TrackingState.pendingSessions.value = PendingQueue(this).size()
+                // The process is going away: the outbox write has to be committed, not applied.
+                runCatching {
+                    BleBridgeServer.get(this).send(
+                        BridgeMessage.Session(payload = BridgeJson.encodeSession(snapshot)),
+                        synchronous = true,
+                    )
+                }.onFailure { Log.w(TAG, "Cannot queue the partial session", it) }
                 Log.i(TAG, "onDestroy: partial session saved ${snapshot.sessionId}")
             }
         }

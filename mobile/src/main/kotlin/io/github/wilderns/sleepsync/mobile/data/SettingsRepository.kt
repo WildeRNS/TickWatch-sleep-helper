@@ -2,14 +2,10 @@ package io.github.wilderns.sleepsync.mobile.data
 
 import android.content.Context
 import android.util.Log
-import com.google.android.gms.wearable.Wearable
-import io.github.wilderns.sleepsync.shared.SLEEP_SCHEDULE_REQUEST_PATH
-import io.github.wilderns.sleepsync.shared.SLEEP_SCHEDULE_SET_PATH
 import io.github.wilderns.sleepsync.shared.SleepSchedule
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.tasks.await
 import kotlinx.serialization.json.Json
 
 /**
@@ -60,38 +56,10 @@ class SettingsRepository private constructor(context: Context) {
         _synced.value = true
     }
 
-    suspend fun push() {
-        val payload = json.encodeToString(SleepSchedule.serializer(), _schedule.value).toByteArray()
-        val delivered = sendToNodes(SLEEP_SCHEDULE_SET_PATH, payload)
-        if (delivered) {
-            prefs.edit().putBoolean(KEY_SYNCED, true).apply()
-            _synced.value = true
-        }
-    }
-
-    suspend fun request() {
-        sendToNodes(SLEEP_SCHEDULE_REQUEST_PATH, ByteArray(0))
-    }
-
-    private suspend fun sendToNodes(path: String, payload: ByteArray): Boolean = try {
-        val nodes = Wearable.getNodeClient(appContext).connectedNodes.await()
-        if (nodes.isEmpty()) {
-            Log.i(TAG, "No connected nodes for $path")
-            false
-        } else {
-            var ok = false
-            nodes.forEach { node ->
-                Wearable.getMessageClient(appContext)
-                    .sendMessage(node.id, path, payload)
-                    .await()
-                Log.i(TAG, "$path sent to ${node.displayName}")
-                ok = true
-            }
-            ok
-        }
-    } catch (t: Throwable) {
-        Log.e(TAG, "Failed to send $path", t)
-        false
+    /** Marks the local copy as confirmed once the bridge reports the watch took it. */
+    fun markSynced() {
+        prefs.edit().putBoolean(KEY_SYNCED, true).apply()
+        _synced.value = true
     }
 
     companion object {

@@ -4,7 +4,6 @@ import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
 import android.util.Log
-import io.github.wilderns.sleepsync.wear.ha.HomeAssistantPublisher
 import io.github.wilderns.sleepsync.wear.sleep.SleepTrackingService
 
 /**
@@ -40,7 +39,6 @@ class DebugActivity : Activity() {
         val minutes = intent.getLongExtra("minutes", 0L).toInt()
         val since = intent.getLongExtra("since", 0L).takeIf { it > 0L }
         Log.i(TAG, "Debug publish requested: asleep=$asleep minutes=$minutes since=$since")
-        HomeAssistantPublisher.get(this).publish(asleep, if (asleep) since else null, minutes, force = true)
         finish()
     }
 
