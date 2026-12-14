@@ -9,7 +9,6 @@ import android.hardware.TriggerEvent
 import android.hardware.TriggerEventListener
 import android.os.Handler
 import android.os.Looper
-import android.os.PowerManager
 import android.util.Log
 import kotlin.math.sqrt
 
@@ -27,7 +26,9 @@ import kotlin.math.sqrt
  *    wearer is still, and it fires exactly when real movement happens;
  *  - each trigger opens a short [BURST_MS] measurement window, registers the accelerometer only for
  *    that window to get a movement magnitude, then unregisters and re-arms the trigger;
- *  - PPG is opened on demand by the service ([openHeartWindow]) for [HEART_WINDOW_MS] at a time.
+ *  - no PPG at all: the heart rate only decorated the stored session and no decision used it, while
+ *    the optical sensor plus a wake lock costs power and needs the permission whose `foreground`
+ *    app-op silently refuses background registrations.
  *
  * If a device has no significant-motion sensor, the accelerometer is streamed at 1 Hz instead: the
  * feature keeps working, at the cost of battery.
@@ -35,57 +36,42 @@ import kotlin.math.sqrt
 class SensorCollector(
     context: Context,
     private val onMotion: (timestampMs: Long, magnitude: Float) -> Unit,
-    private val onPulse: (timestampMs: Long, bpm: Int) -> Unit,
     private val onSignificantMotion: (timestampMs: Long) -> Unit,
     private val onVendorSleepState: (state: Int) -> Unit = {},
 ) : SensorEventListener, TriggerEventListener() {
 
     private val sensorManager = context.getSystemService(SensorManager::class.java)
-    private val powerManager = context.getSystemService(PowerManager::class.java)
     private val handler = Handler(Looper.getMainLooper())
 
     private val significantSensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_SIGNIFICANT_MOTION)
     private var accelSensor: Sensor? = null
-    private var heartSensor: Sensor? = null
 
     private var running = false
     private var burstActive = false
     private var streaming = false
-    private var heartRegistered = false
-    private var heartBeats = 0
-    private var heartWakeLock: PowerManager.WakeLock? = null
+
     private var armed = false
     private var vendorSleepState = Int.MIN_VALUE
 
     val hasAccelerometer: Boolean get() = accelSensor != null
-    val hasHeartRate: Boolean get() = heartSensor != null
 
     /**
-     * Whether the wearer actually allowed the sensors.
+     * Whether the wearer actually allowed motion recognition.
      *
-     * A revoked runtime permission does not remove the sensor: the app keeps advertising
-     * `heartRate=true` while every registration quietly returns false, and a whole night is recorded
-     * with no pulse and no wake-ups. Naming the missing permission at start is what makes that visible.
+     * A revoked permission does not remove the sensor: the trigger simply never arms and a whole night
+     * is recorded with no wake-ups. Naming the missing permission at start is what makes that visible.
      */
-    fun missingSensorPermissions(context: Context): List<String> {
-        val needed = listOf(
-            android.Manifest.permission.BODY_SENSORS,
-            android.Manifest.permission.ACTIVITY_RECOGNITION,
-        )
-        return needed.filter {
+    fun missingSensorPermissions(context: Context): List<String> =
+        listOf(android.Manifest.permission.ACTIVITY_RECOGNITION).filter {
             context.checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED
         }
-    }
+
     val isEventDriven: Boolean get() = significantSensor != null
 
     fun start(): Boolean {
         if (running) return true
         accelSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER, true)
             ?: sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
-        // Wake-up variant first: without it a window opened while the watch dozes collects nothing,
-        // because the CPU sleeps through the whole sixty seconds (measured overnight: 0 beats).
-        heartSensor = sensorManager.getDefaultSensor(Sensor.TYPE_HEART_RATE, true)
-            ?: sensorManager.getDefaultSensor(Sensor.TYPE_HEART_RATE)
         val accel = accelSensor ?: return false.also { Log.w(TAG, "No accelerometer") }
 
         running = true
@@ -99,7 +85,6 @@ class SensorCollector(
             streaming = sensorManager.registerListener(this, accel, STREAM_PERIOD_US)
             Log.w(TAG, "No significant-motion sensor: streaming accelerometer at 1 Hz (streaming=$streaming)")
         }
-        Log.i(TAG, "Heart rate: ${HEART_WINDOW_MS / 1000}s window, opened on demand")
         registerVendorSleepSensors()
         return true
     }
@@ -107,8 +92,6 @@ class SensorCollector(
     fun stop() {
         running = false
         handler.removeCallbacksAndMessages(null)
-        closeHeartWindow()
-        releaseCpu()
         endBurst()
         if (streaming) {
             sensorManager.unregisterListener(this)
@@ -117,47 +100,6 @@ class SensorCollector(
         if (armed) {
             significantSensor?.let { sensorManager.cancelTriggerSensor(this, it) }
             armed = false
-        }
-    }
-
-    /** Opens one PPG window; it closes itself after [HEART_WINDOW_MS]. */
-    fun openHeartWindow() {
-        val sensor = heartSensor ?: return
-        if (!running || heartRegistered) return
-        heartBeats = 0
-        holdCpuForTheWindow()
-        heartRegistered = sensorManager.registerListener(this, sensor, SensorManager.SENSOR_DELAY_NORMAL)
-        Log.i(TAG, "Heart-rate window opened: registered=$heartRegistered, wakeup=${sensor.isWakeUpSensor}")
-        handler.postDelayed({ closeHeartWindow() }, HEART_WINDOW_MS)
-    }
-
-    private fun closeHeartWindow() {
-        if (heartRegistered) sensorManager.unregisterListener(this, heartSensor)
-        heartRegistered = false
-        releaseCpu()
-        Log.i(TAG, "Heart-rate window closed with $heartBeats beats")
-    }
-
-    /**
-     * Keeps the CPU awake for the length of a PPG window.
-     *
-     * A sixty-second window inside device Doze never collects a beat: the handler that closes it and
-     * the sensor callbacks themselves only run while the CPU is up, so overnight the windows opened
-     * and closed with nothing in them. The lock is bounded by the window, so it cannot outlive it.
-     */
-    private fun holdCpuForTheWindow() {
-        if (heartWakeLock?.isHeld == true) return
-        heartWakeLock = powerManager?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "$TAG:heart-window")
-            ?.apply {
-                setReferenceCounted(false)
-                runCatching { acquire(HEART_WINDOW_MS + 5_000L) }
-                    .onFailure { Log.w(TAG, "Could not hold the CPU for the PPG window", it) }
-            }
-    }
-
-    private fun releaseCpu() {
-        heartWakeLock?.let { lock ->
-            if (lock.isHeld) runCatching { lock.release() }
         }
     }
 
@@ -239,13 +181,6 @@ class SensorCollector(
                 val magnitude = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
                 onMotion(System.currentTimeMillis(), magnitude)
             }
-            Sensor.TYPE_HEART_RATE -> {
-                val bpm = event.values.firstOrNull()?.toInt() ?: return
-                if (bpm > 0) {
-                    heartBeats++
-                    onPulse(System.currentTimeMillis(), bpm)
-                }
-            }
         }
     }
 
@@ -262,9 +197,6 @@ class SensorCollector(
 
         /** How long one burst measures after a significant-motion trigger. */
         private const val BURST_MS = 45_000L
-
-        /** PPG measurement window opened by the service heartbeat. */
-        const val HEART_WINDOW_MS = 60_000L
 
         /** Mobvoi vendor sleep sensors, see [registerVendorSleepSensors]. */
         private val VENDOR_SLEEP_SENSOR_TYPES = listOf(33171123, 33171126)

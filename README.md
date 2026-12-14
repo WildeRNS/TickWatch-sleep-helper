@@ -11,8 +11,8 @@ Sleep tracking on Wear OS (TicWatch Pro 5) with sessions delivered to the phone.
 Two apps in one Gradle project:
 
 - `:wear` — Wear OS app for the **TicWatch Pro 5** (Android 13, API 33). Reads the accelerometer and
-  heart-rate sensor, decides whether the wearer is asleep (no stage classification), sends the
-  finished session to the phone.
+  the firmware's own sleep sensors, decides whether the wearer is asleep (no stage classification),
+  sends the finished session to the phone.
 - `:mobile` — phone app (verified on Android 15 / LineageOS 22.2). Receives sessions over the
   Wearable Data Layer and shows sleep history.
 - `:shared` — shared models and the wire contract: sessions (`/sleep/session`) and the schedule
@@ -22,9 +22,11 @@ Two apps in one Gradle project:
 
 1. On the watch, **Start sleep** launches the `SleepTrackingService` foreground service
    (`health` type, partial wake lock, ongoing notification).
-2. `SensorCollector` listens to the accelerometer continuously (`SENSOR_DELAY_NORMAL`, ~5 Hz) and to
-   the heart-rate sensor in **60 s windows every 5 minutes** — continuous PPG drains the battery
-   overnight, and one window per 5-minute epoch is enough for a heart-rate estimate.
+2. `SensorCollector` does not stream sensors all night: a significant-motion trigger arms the burst,
+   the accelerometer is read for 45 s at ~1 Hz per stirring, and the firmware's sleep sensors are
+   registered as non-wakeup listeners. There is **no PPG at all** — the pulse only decorated the
+   stored session, no decision ever used it, while the optical sensor plus its wake lock cost power
+   and needed a permission whose `foreground` app-op refuses background registrations.
 3. `SleepDetector` (plain Kotlin, no Android API) answers one question — *asleep or not* — once per
    closed 1-minute slice:
 
@@ -42,13 +44,13 @@ Two apps in one Gradle project:
 
    Stages are deliberately not reported: wrist accelerometer data cannot honestly support them, and
    "did I sleep, and for how long" is the question the app answers.
-4. After **Stop**, a `SleepSession` is built (start/end, detected sleep bounds, total sleep time,
-   heart rate) and put into `PendingQueue` (SharedPreferences). `SleepSender` then sends it through
+4. After **Stop**, a `SleepSession` is built (start/end, detected sleep bounds, total sleep time)
+   and put into `PendingQueue` (SharedPreferences). `SleepSender` then sends it through
    `MessageClient` to every connected node. If the phone is away, the session stays queued and
    **Retry sending** delivers it later.
 5. On the phone, `SleepWearListenerService` (a system-bound `WearableListenerService`) receives the
    JSON, `SleepRepository` stores it in `filesDir/sleep_sessions.json`, and a Compose screen shows
-   time in bed, detected sleep time with its start/end, and average heart rate. Sessions recorded by
+   time in bed and detected sleep time with its start/end. Sessions recorded by
    older builds still carry stages and are shown with their stage bars.
 
 Sessions shorter than 10 minutes are not stored (protection against accidental taps).
@@ -225,7 +227,7 @@ not need Wi-Fi on, and a night is stored even if the watch never sees a network.
 - Reliability: both ends keep a persistent outbox on disk and drop a message only when the peer
   acknowledges it. "The phone was charging in another room" therefore delays a night instead of
   losing it; the outbox is bounded to 32 messages and the watch keeps at most three sessions with the
-  heart-rate series reduced to 360 points.
+  accelerometer series reduced to 360 points.
 - Quiet sync has a switch of its own, on both devices, and the switch value travels the same bridge
   (`BridgeMessage.Settings`), so it reads the same wherever it is opened. Each side watches
   `ACTION_INTERRUPTION_FILTER_CHANGED` and `RINGER_MODE_CHANGED`, sends its state with an `origin`,
@@ -384,8 +386,7 @@ device at the same time.
   sleep API, and Mobvoi keeps its own sleep data behind signature-protected providers
   (`com.mobvoi.ticwear.steps`, `com.mobvoi.heartrate.db.provider`, `com.mobvoi.fitness.db.provider`
   — none for sleep). Google Fit on Wear has no provider either and its API needs OAuth + cloud.
-- Batched data arrives in batches, so sleep onset and waking are reported with up to ~5 minutes of lag;
-  the heart-rate average is built from one 60-second window per 15 minutes.
+- Batched data arrives in batches, so sleep onset and waking are reported with up to ~5 minutes of lag.
 - Sleep is confirmed after ~10 minutes of quiet, so a session needs that long before it reports sleep;
   a restless night can legitimately report no sleep at all. Sitting still for 10 minutes inside the
   window also counts as sleep — wrist movement cannot tell a sofa from a bed.
@@ -395,8 +396,13 @@ device at the same time.
   for the switch to have anything to do.
 - Real sleep data can only be collected on a physical watch: the Wear OS emulator has no
   accelerometer or PPG (the project does not use the emulator).
-- The TicWatch Pro 5 reports heart rate in chunks, so `avgHeartRate` is an average over windows, not
-  a continuous recording.
+- No pulse is recorded any more: the field stays in the model for sessions written by older builds,
+  new sessions leave it empty and the phone hides the row.
+- Sensor permission: `BODY_SENSORS` is no longer requested at all. It carries the `foreground` app-op
+  (`cmd appops get <pkg> BODY_SENSORS` → `Uid mode: BODY_SENSORS: foreground`), so a registration from
+  anything but a visible activity or foreground service is refused with
+  `Tried enabling a sensor ... without holding android.permission.BODY_SENSORS` — an error that looks
+  exactly like a missing grant.
 - A session is finished by **Stop** or by process death: the service's `onDestroy` saves a partial
   session if it is already longer than 10 minutes.
 

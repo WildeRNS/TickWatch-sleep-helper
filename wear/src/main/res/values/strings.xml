@@ -7,7 +7,6 @@
     <string name="status_recording">Sleep recording</string>
     <string name="status_recording_auto">Auto sleep recording</string>
     <string name="status_no_accelerometer">No accelerometer</string>
-    <string name="status_no_heart_rate">Running without heart rate</string>
     <string name="status_sending">Sending to phone</string>
     <string name="status_sent">Sent</string>
     <string name="status_queued">Queued — will retry later</string>
@@ -15,7 +14,7 @@
     <string name="status_recheck_in">Sleep ended; checking again in %1$d min</string>
     <string name="status_manual_stop">Stopped by hand — auto start resumes at %1$s</string>
     <string name="status_permissions_granted">Permissions granted</string>
-    <string name="status_permissions_missing">BODY_SENSORS is required for heart rate</string>
+    <string name="status_permissions_missing">Motion permission is required for sleep detection</string>
     <string name="status_charging_refused">Watch is charging — tracking not started</string>
     <string name="status_charging_stopped">Watch is charging — recording stopped</string>
     <string name="status_sleep_finished">Sleep finished — session sent to the phone</string>
@@ -33,7 +32,7 @@
     <string name="label_sync_modes">Sync modes with the phone</string>
     <string name="hint_sync_modes">Mirrors silent mode and DND to the phone and back; off keeps whatever is applied now.</string>
     <string name="label_silent_mode">Vibrate mode by schedule</string>
-    <string name="text_motion_pulse">motion: %1$d · pulse: %2$d</string>
+    <string name="text_motion">motion: %1$d</string>
     <string name="text_charging">On charger — recording disabled</string>
     <string name="text_dnd_active">Do not disturb: on</string>
     <string name="text_silent_active">Vibrate mode: on</string>

@@ -66,11 +66,8 @@ class SleepTrackingService : LifecycleService() {
     private var lastHeartbeatMs = 0L
     private var dndReasserts = 0
     private var lastLiveStateKey: List<Any?>? = null
-    private var lastHeartWindowMs = 0L
     private var motionCount = 0
-    private var pulseCount = 0
     private var powerReceiverRegistered = false
-    private var lastPulseSeen = 0
 
     /**
      * Scope that is not tied to the service lifecycle.
@@ -83,7 +80,7 @@ class SleepTrackingService : LifecycleService() {
 
     /**
      * Periodic housekeeping driven by an inexact alarm so it survives Doze: advance the detector's
-     * clock, keep DND in step, notice the charger, log the battery and open a PPG window now and then.
+     * clock, keep DND in step, notice the charger and log the battery.
      * Five minutes is a compromise — every firing is a CPU wake-up.
      */
     private fun heartbeat() {
@@ -127,18 +124,6 @@ class SleepTrackingService : LifecycleService() {
             return
         }
         logBatteryOnceInAWhile()
-        // Pulse samples are the part of a night nobody can see afterwards without a line in the trace:
-        // a window that collects nothing looks exactly like one that was never opened.
-        val pulseTotal = activeDetector?.pulseCount() ?: 0
-        if (pulseTotal != lastPulseSeen) {
-            trace("pulse samples +${pulseTotal - lastPulseSeen} (total $pulseTotal)")
-            lastPulseSeen = pulseTotal
-        }
-        if (now - lastHeartWindowMs >= HEART_WINDOW_PERIOD_MS) {
-            lastHeartWindowMs = now
-            trace("heart window opened (pulses so far $pulseTotal)")
-            collector?.openHeartWindow()
-        }
         scheduleHeartbeat()
     }
 
@@ -268,7 +253,6 @@ class SleepTrackingService : LifecycleService() {
         detector = newDetector
         lastAsleep = false
         motionCount = 0
-        pulseCount = 0
         sessionStartedAt = System.currentTimeMillis()
         newDetector.begin(sessionStartedAt)
 
@@ -296,11 +280,6 @@ class SleepTrackingService : LifecycleService() {
                 if (motionCount % 300 == 0) TrackingState.motionSamples.value = motionCount
                 applyDetectedState()
             },
-            onPulse = { ts, bpm ->
-                newDetector.addPulse(ts, bpm)
-                pulseCount++
-                TrackingState.pulseSamples.value = pulseCount
-            },
         )
         collector = newCollector
         val started = newCollector.start()
@@ -319,13 +298,10 @@ class SleepTrackingService : LifecycleService() {
         // Tell Home Assistant the night began: state off until the detector confirms sleep.
         publishHa(false, null, 0)
         lastHeartbeatMs = 0L
-        lastHeartWindowMs = 0L
-        lastPulseSeen = 0
         dndReasserts = 0
         heartbeat()
         TrackingState.status.value = when {
             !started -> getString(R.string.status_no_accelerometer)
-            !newCollector.hasHeartRate -> getString(R.string.status_no_heart_rate)
             auto -> getString(R.string.status_recording_auto)
             else -> getString(R.string.status_recording)
         }
@@ -335,12 +311,12 @@ class SleepTrackingService : LifecycleService() {
         }
         Log.i(
             TAG,
-            "Tracking started (auto=$auto), accelerometer=$started, heartRate=${newCollector.hasHeartRate}, " +
+            "Tracking started (auto=$auto), accelerometer=$started, " +
                 "missingPermissions=${missingPermissions.joinToString()}",
         )
         trace(
             "start auto=$auto eventDriven=${newCollector.isEventDriven} " +
-                "accel=${newCollector.hasAccelerometer} hr=${newCollector.hasHeartRate} " +
+                "accel=${newCollector.hasAccelerometer} " +
                 "missingPerms=${missingPermissions.joinToString()}",
         )
     }
@@ -545,7 +521,7 @@ class SleepTrackingService : LifecycleService() {
         val session = detector.buildSession(UUID.randomUUID().toString(), startMs, endMs)
         Log.i(
             TAG,
-            "Session ${session.sessionId}: motion=${detector.motionCount()}, pulse=${detector.pulseCount()}, " +
+            "Session ${session.sessionId}: motion=${detector.motionCount()}, " +
                 "asleep=${session.asleepMs / 60_000} min of ${session.durationMs / 60_000} min",
         )
         // Hand the night to the phone over BLE first: the phone stores it and is the only device
@@ -746,8 +722,7 @@ class SleepTrackingService : LifecycleService() {
         private const val MAX_SESSION_MS = 12 * 60 * 60_000L
         private const val HEARTBEAT_MS = 5 * 60_000L
         private const val MIN_HEARTBEAT_GAP_MS = 60_000L
-        private const val HEART_WINDOW_PERIOD_MS = 30 * 60_000L
-        private const val MAX_DND_REASSERTS = 2
+            private const val MAX_DND_REASSERTS = 2
         private const val BATTERY_LOG_MS = 30 * 60_000L
         private const val RC_HEARTBEAT = 1005
 

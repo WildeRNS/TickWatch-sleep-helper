@@ -12,21 +12,16 @@ class SleepDetectorTest {
     private val minute = 60_000L
     private val start = 1_700_000_000_000L
 
-    /** Feeds synthetic samples: movement of a given amplitude and noisy heart rate. */
+    /** Feeds synthetic accelerometer samples of a given amplitude. */
     private fun SleepDetector.feed(
         fromMs: Long,
         durationMs: Long,
         noiseAmplitude: Float,
-        bpm: Int = 58,
-        bpmJitter: Float = 0f,
     ) {
         var ts = fromMs
         val step = 200L
         while (ts < fromMs + durationMs) {
             addMotion(ts, 9.81f + (Random.nextFloat() - 0.5f) * 2f * noiseAmplitude)
-            if (ts % 20_000L < step) {
-                addPulse(ts, (bpm + (Random.nextFloat() - 0.5f) * 2f * bpmJitter).toInt())
-            }
             ts += step
         }
     }
@@ -206,7 +201,7 @@ class SleepDetectorTest {
     @Test
     fun `restless night never becomes sleep`() {
         val detector = SleepDetector()
-        detector.feed(start, 60 * minute, noiseAmplitude = 3.0f, bpm = 75)
+        detector.feed(start, 60 * minute, noiseAmplitude = 3.0f)
 
         assertFalse(detector.asleep)
         assertEquals(0L, detector.asleepTotalMs)
@@ -216,7 +211,7 @@ class SleepDetectorTest {
     @Test
     fun `session carries sleep bounds instead of stages`() {
         val detector = SleepDetector()
-        detector.feed(start, 90 * minute, noiseAmplitude = 0.02f, bpm = 55)
+        detector.feed(start, 90 * minute, noiseAmplitude = 0.02f)
         // The service polls once a minute, which closes the last slice.
         detector.poll(start + 90 * minute)
 
@@ -227,7 +222,9 @@ class SleepDetectorTest {
         assertEquals(start, session.asleepStartUtcMs)
         assertEquals(start + 90 * minute, session.asleepEndUtcMs)
         assertTrue(session.asleepMs >= 60 * minute)
-        assertTrue("Average heart rate: ${session.avgHeartRate}", session.avgHeartRate in 50..60)
+        // The tracker deliberately records no pulse: no decision depended on it, and the sensor cost
+        // power plus a permission whose "foreground" app-op fails silently in the background.
+        assertNull("Sessions must not carry a pulse", session.avgHeartRate)
     }
 
     @Test
@@ -292,7 +289,7 @@ class SleepDetectorTest {
         detector.feed(start, 60 * minute, noiseAmplitude = 0.02f)
         assertTrue(detector.asleep)
 
-        detector.feed(start + 60 * minute, 7 * minute, noiseAmplitude = 3.0f, bpm = 80)
+        detector.feed(start + 60 * minute, 7 * minute, noiseAmplitude = 3.0f)
         assertFalse("Sustained movement is still a wake-up", detector.asleep)
         assertEquals(1, detector.wakeCount)
 
@@ -313,7 +310,7 @@ class SleepDetectorTest {
     fun `a night finished while awake still reports the open wake-up`() {
         val detector = SleepDetector()
         detector.feed(start, 60 * minute, noiseAmplitude = 0.02f)
-        detector.feed(start + 60 * minute, 6 * minute, noiseAmplitude = 3.0f, bpm = 80)
+        detector.feed(start + 60 * minute, 6 * minute, noiseAmplitude = 3.0f)
         assertFalse(detector.asleep)
 
         val session = detector.buildSession("morning", start, start + 66 * minute)
@@ -327,9 +324,9 @@ class SleepDetectorTest {
     fun `wake-ups accumulate across one night`() {
         val detector = SleepDetector()
         detector.feed(start, 60 * minute, noiseAmplitude = 0.02f)
-        detector.feed(start + 60 * minute, 6 * minute, noiseAmplitude = 3.0f, bpm = 80)
+        detector.feed(start + 60 * minute, 6 * minute, noiseAmplitude = 3.0f)
         detector.feed(start + 70 * minute, 60 * minute, noiseAmplitude = 0.02f)
-        detector.feed(start + 130 * minute, 6 * minute, noiseAmplitude = 3.0f, bpm = 80)
+        detector.feed(start + 130 * minute, 6 * minute, noiseAmplitude = 3.0f)
 
         assertEquals(2, detector.wakeCount)
         val session = detector.buildSession("night", start, start + 136 * minute)

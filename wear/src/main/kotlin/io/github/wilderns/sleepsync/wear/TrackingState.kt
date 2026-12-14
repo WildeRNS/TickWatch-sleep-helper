@@ -14,7 +14,6 @@ object TrackingState {
     val running = MutableStateFlow(false)
     val startedAtMs = MutableStateFlow<Long?>(null)
     val motionSamples = MutableStateFlow(0)
-    val pulseSamples = MutableStateFlow(0)
     val status = MutableStateFlow("")
     val lastSyncMs = MutableStateFlow<Long?>(null)
     val pendingSessions = MutableStateFlow(0)

@@ -1,16 +1,12 @@
 package io.github.wilderns.sleepsync.wear.sleep
 
 import io.github.wilderns.sleepsync.shared.AwakeSpan
-import io.github.wilderns.sleepsync.shared.HeartRateSample
 import io.github.wilderns.sleepsync.shared.SleepSession
 import kotlin.math.abs
 import kotlin.math.sqrt
 
 /** One accelerometer sample: timestamp and acceleration magnitude in m/s². */
 data class MotionSample(val timestampMs: Long, val magnitude: Float)
-
-/** One heart-rate sample. */
-data class PulseSample(val timestampMs: Long, val bpm: Int)
 
 /** One closed slice of time; [movementStd] decides whether the slice looks like sleep. */
 data class Epoch(
@@ -47,7 +43,6 @@ class SleepDetector(
     private val epochMs: Long = DEFAULT_EPOCH_MS,
 ) {
     private val motionSamples = ArrayList<MotionSample>(64 * 1024)
-    private val pulses = ArrayList<PulseSample>(1024)
     private val epochs = ArrayList<Epoch>()
 
     private var appliedEpochs = 0
@@ -207,10 +202,6 @@ class SleepDetector(
         vendorAwakeSinceMs = null
     }
 
-    fun addPulse(timestampMs: Long, bpm: Int) {
-        if (bpm in 25..220) pulses += PulseSample(timestampMs, bpm)
-    }
-
     /**
      * Closes slices that received no samples, so a watch that stops reporting still advances time.
      * Call it from a periodic tick (the tracking service does this once a minute).
@@ -227,11 +218,8 @@ class SleepDetector(
     /** Slices the detector has judged, sampled or not — the useful number for diagnostics. */
     fun epochCount(): Int = appliedEpochs
 
-    fun pulseCount(): Int = pulses.size
-
     fun clear() {
         motionSamples.clear()
-        pulses.clear()
         epochs.clear()
         originMs = -1L
         epochIndex = -1L
@@ -269,7 +257,6 @@ class SleepDetector(
             startUtcMs = startMs,
             endUtcMs = endMs,
             segments = emptyList(),
-            heartRate = pulses.map { HeartRateSample(it.timestampMs, it.bpm) },
             movementScore = movementScore,
             source = "wear:detector",
             asleepStartUtcMs = firstAsleepSinceMs ?: asleepSinceMs,

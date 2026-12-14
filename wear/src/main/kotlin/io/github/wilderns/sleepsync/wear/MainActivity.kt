@@ -90,7 +90,6 @@ fun WearApp() {
 
     val running by TrackingState.running.collectAsStateWithLifecycle()
     val motion by TrackingState.motionSamples.collectAsStateWithLifecycle()
-    val pulse by TrackingState.pulseSamples.collectAsStateWithLifecycle()
     val status by TrackingState.status.collectAsStateWithLifecycle()
     val pending by TrackingState.pendingSessions.collectAsStateWithLifecycle()
     val lastSync by TrackingState.lastSyncMs.collectAsStateWithLifecycle()
@@ -106,8 +105,8 @@ fun WearApp() {
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { grants ->
-        val bodySensors = grants[Manifest.permission.BODY_SENSORS] ?: false
-        TrackingState.status.value = if (bodySensors) grantedStatus else missingStatus
+        val motion = grants[Manifest.permission.ACTIVITY_RECOGNITION] ?: false
+        TrackingState.status.value = if (motion) grantedStatus else missingStatus
     }
 
     fun persist(updated: SleepSchedule) {
@@ -214,7 +213,7 @@ fun WearApp() {
                         textAlign = TextAlign.Center,
                     )
                     Text(
-                        text = stringResource(R.string.text_motion_pulse, motion, pulse),
+                        text = stringResource(R.string.text_motion, motion),
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
@@ -374,7 +373,8 @@ fun WearApp() {
 }
 
 private fun requiredPermissions(): List<String> = buildList {
-    add(Manifest.permission.BODY_SENSORS)
+    // No BODY_SENSORS: the tracker no longer reads the pulse, and that permission carries a
+    // "foreground" app-op that fails sensor registration in the background without a clear error.
     add(Manifest.permission.ACTIVITY_RECOGNITION)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) add(Manifest.permission.POST_NOTIFICATIONS)
 }

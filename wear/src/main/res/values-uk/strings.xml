@@ -7,7 +7,6 @@
     <string name="status_recording">Запис сну</string>
     <string name="status_recording_auto">Автозапис сну</string>
     <string name="status_no_accelerometer">Немає акселерометра</string>
-    <string name="status_no_heart_rate">Працює без пульсометра</string>
     <string name="status_sending">Надсилаю на телефон</string>
     <string name="status_sent">Надіслано</string>
     <string name="status_queued">У черзі — повторю пізніше</string>
@@ -15,7 +14,7 @@
     <string name="status_recheck_in">Сон завершився; перевірю знову за %1$d хв</string>
     <string name="status_manual_stop">Зупинено вручну — автозапуск відновиться о %1$s</string>
     <string name="status_permissions_granted">Дозволи надано</string>
-    <string name="status_permissions_missing">Без BODY_SENSORS пульс недоступний</string>
+    <string name="status_permissions_missing">Без дозволу на рух виявлення сну не працює</string>
     <string name="status_charging_refused">Годинник на зарядці — трекінг не запущено</string>
     <string name="status_charging_stopped">Годинник на зарядці — запис зупинено</string>
     <string name="status_sleep_finished">Сон завершено — сесію надіслано на телефон</string>
@@ -33,7 +32,7 @@
     <string name="label_sync_modes">Синхронізувати режими з телефоном</string>
     <string name="hint_sync_modes">Повторює беззвучний режим і DND на телефоні й назад; вимкнено — лишається те, що вже застосовано.</string>
     <string name="label_silent_mode">Беззвучний режим за розкладом</string>
-    <string name="text_motion_pulse">рух: %1$d · пульс: %2$d</string>
+    <string name="text_motion">рух: %1$d</string>
     <string name="text_charging">На зарядці — запис вимкнено</string>
     <string name="text_dnd_active">Не турбувати: увімкнено</string>
     <string name="text_silent_active">Беззвучний режим: увімкнено</string>
