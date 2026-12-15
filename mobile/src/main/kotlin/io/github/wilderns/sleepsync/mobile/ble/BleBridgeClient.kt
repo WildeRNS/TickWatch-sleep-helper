@@ -244,6 +244,22 @@ class BleBridgeClient private constructor(context: Context) {
             }
         }
 
+        @SuppressLint("MissingPermission", "NewApi")
+        override fun onServiceChanged(connection: BluetoothGatt) {
+            // A restarted watch registers its GATT server anew with fresh handles, so the cached
+            // service table points at dead characteristics and notifications go nowhere: the phone
+            // went on showing the last state it heard until it was restarted. Read the table again
+            // and let the usual discovery path re-subscribe.
+            Log.i(TAG, "The watch changed its services, rediscovering")
+            subscribed = false
+            transmit = null
+            linked.value = false
+            if (!connection.discoverServices()) {
+                Log.w(TAG, "Cannot rediscover the watch services, dropping the link")
+                runCatching { connection.disconnect() }
+            }
+        }
+
         @SuppressLint("MissingPermission")
         override fun onServicesDiscovered(connection: BluetoothGatt, status: Int) {
             val service = connection.getService(UUID.fromString(BleIds.SERVICE))

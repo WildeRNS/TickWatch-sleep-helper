@@ -15,6 +15,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.wilderns.sleepsync.mobile.R
+import io.github.wilderns.sleepsync.mobile.ble.BatteryForm
+import io.github.wilderns.sleepsync.mobile.ble.BridgeStatus
+import io.github.wilderns.sleepsync.shared.LiveSleepState
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * State of the BLE link to the watch plus the one switch the bridge must not decide for the user:
@@ -23,6 +29,7 @@ import io.github.wilderns.sleepsync.mobile.R
 @Composable
 fun BridgeCard(
     linked: Boolean,
+    live: LiveSleepState?,
     syncQuiet: Boolean,
     richNotification: Boolean,
     onSyncQuietChange: (Boolean) -> Unit,
@@ -40,6 +47,9 @@ fun BridgeCard(
                 text = stringResource(if (linked) R.string.bridge_linked else R.string.bridge_searching),
                 style = MaterialTheme.typography.bodySmall,
             )
+            batteryLine(linked, live)?.let {
+                Text(text = it, style = MaterialTheme.typography.bodySmall)
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -65,3 +75,30 @@ fun BridgeCard(
         }
     }
 }
+
+/**
+ * The watch's charge right under the link line.
+ *
+ * Uses the same forms as the notification, so the card and the notification never disagree about
+ * whether a reading is fresh or charging. Nothing is printed without a number: an empty dash next to
+ * a healthy link looks like a broken bridge rather than a watch that has not reported yet.
+ */
+@Composable
+private fun batteryLine(linked: Boolean, live: LiveSleepState?): String? {
+    val ageMinutes = live
+        ?.let { ((System.currentTimeMillis() - it.updatedAtUtcMs) / 60_000L).toInt().coerceAtLeast(0) }
+        ?: 0
+    return when (BridgeStatus.batteryForm(linked, live?.batteryPercent, live?.charging == true, ageMinutes)) {
+        BatteryForm.NO_LINK, BatteryForm.UNKNOWN -> null
+        BatteryForm.AGED -> stringResource(
+            R.string.bridge_status_battery_aged,
+            "${live?.batteryPercent}%",
+            clockTime(live?.updatedAtUtcMs ?: System.currentTimeMillis()),
+        )
+        BatteryForm.CHARGING -> stringResource(R.string.bridge_status_battery_charging, "${live?.batteryPercent}%")
+        BatteryForm.PLAIN -> stringResource(R.string.bridge_status_battery, "${live?.batteryPercent}%")
+    }
+}
+
+private fun clockTime(utcMs: Long): String =
+    SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(utcMs))

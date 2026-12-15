@@ -638,14 +638,11 @@ class SleepTrackingService : LifecycleService() {
 
     private fun createChannel() {
         val manager = getSystemService(NotificationManager::class.java)
-        // A channel keeps the sound and vibration it was created with: an install from an earlier
-        // build goes on buzzing whatever this code says, so the old one is dropped once and made
-        // again silently. Re-creating with the same id alone only updates the name.
-        val existing = manager.getNotificationChannel(CHANNEL_ID)
-        if (existing != null && (existing.sound != null || existing.shouldVibrate())) {
-            manager.deleteNotificationChannel(CHANNEL_ID)
-        }
-        // Re-creating the channel with the same id updates its name after a locale change.
+        // A channel keeps the sound it was created with, and the first one was born with the system
+        // sound; deleting and recreating the same id brought the old sound back, and an OEM build
+        // buzzed it even at LOW importance. A fresh id is the only way to get silent settings, so
+        // the old channel is dropped and its silent replacement takes over.
+        manager.deleteNotificationChannel(LEGACY_CHANNEL_ID)
         val channel = NotificationChannel(
             CHANNEL_ID,
             getString(R.string.notification_channel_name),
@@ -719,7 +716,9 @@ class SleepTrackingService : LifecycleService() {
         const val ACTION_DEBUG_MOTION = "io.github.wilderns.sleepsync.wear.DEBUG_MOTION"
         const val EXTRA_AUTO = "auto"
 
-        private const val CHANNEL_ID = "sleep_tracking"
+        private const val CHANNEL_ID = "sleep_tracking_silent"
+        /** The channel earlier builds created with the system sound; dropped in [createChannel]. */
+        private const val LEGACY_CHANNEL_ID = "sleep_tracking"
         private const val NOTIFICATION_ID = 42
         private const val TAG = "SleepTrackingService"
         private const val MIN_SESSION_MS = 10 * 60_000L

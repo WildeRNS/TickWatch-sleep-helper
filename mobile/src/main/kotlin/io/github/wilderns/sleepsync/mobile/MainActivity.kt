@@ -166,6 +166,7 @@ fun MobileApp() {
             item {
                 BridgeCard(
                     linked = bridgeLinked,
+                    live = live,
                     syncQuiet = syncQuiet,
                     richNotification = richNotification,
                     onRichNotificationChange = { value -> BridgeUiPrefs.store(context, value) },
