@@ -618,6 +618,14 @@ class SleepTrackingService : LifecycleService() {
         .setContentTitle(getString(R.string.notification_title))
         .setContentText(getString(R.string.notification_text))
         .setOngoing(true)
+        // A tracking notice is bookkeeping, not an event: it must appear without a buzz or a chime,
+        // otherwise starting a night wakes the wearer it is supposed to be watching.
+        .setSilent(true)
+        .setOnlyAlertOnce(true)
+        .setPriority(NotificationCompat.PRIORITY_LOW)
+        .setDefaults(0)
+        .setVibrate(null)
+        .setSound(null)
         .setContentIntent(
             PendingIntent.getActivity(
                 this,
@@ -630,12 +638,27 @@ class SleepTrackingService : LifecycleService() {
 
     private fun createChannel() {
         val manager = getSystemService(NotificationManager::class.java)
+        // A channel keeps the sound and vibration it was created with: an install from an earlier
+        // build goes on buzzing whatever this code says, so the old one is dropped once and made
+        // again silently. Re-creating with the same id alone only updates the name.
+        val existing = manager.getNotificationChannel(CHANNEL_ID)
+        if (existing != null && (existing.sound != null || existing.shouldVibrate())) {
+            manager.deleteNotificationChannel(CHANNEL_ID)
+        }
         // Re-creating the channel with the same id updates its name after a locale change.
         val channel = NotificationChannel(
             CHANNEL_ID,
             getString(R.string.notification_channel_name),
             NotificationManager.IMPORTANCE_LOW,
-        ).apply { setShowBadge(false) }
+        ).apply {
+            setShowBadge(false)
+            // Sounded and vibrating channels cannot be muted afterwards from the app, and an OEM
+            // build may still buzz a LOW channel: silence it at creation instead of hoping.
+            setSound(null, null)
+            enableVibration(false)
+            enableLights(false)
+            vibrationPattern = null
+        }
         manager.createNotificationChannel(channel)
     }
 

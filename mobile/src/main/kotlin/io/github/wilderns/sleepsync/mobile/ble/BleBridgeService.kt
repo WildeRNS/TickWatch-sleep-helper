@@ -293,7 +293,15 @@ class BleBridgeService : Service() {
                 ),
             )
             .setContentText(statusText(input))
-            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            // The icon carries the one thing that changes on its own: a watch on the charger reads as
+            // a battery with a bolt instead of the generic Bluetooth glyph.
+            .setSmallIcon(
+                if (input.linked && input.live?.charging == true) {
+                    R.drawable.ic_battery_charging
+                } else {
+                    android.R.drawable.stat_sys_data_bluetooth
+                },
+            )
             .setContentIntent(openAppIntent())
             .setOngoing(true)
             // The line changes on every state message; a sound or a vibration per change would be noise.
