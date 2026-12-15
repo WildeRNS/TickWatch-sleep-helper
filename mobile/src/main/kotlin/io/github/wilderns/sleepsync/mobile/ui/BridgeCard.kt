@@ -44,12 +44,10 @@ fun BridgeCard(
         ) {
             Text(stringResource(R.string.bridge_section), style = MaterialTheme.typography.titleMedium)
             Text(
-                text = stringResource(if (linked) R.string.bridge_linked else R.string.bridge_searching),
+                text = stringResource(if (linked) R.string.bridge_linked else R.string.bridge_searching) +
+                    batteryLine(linked, live)?.let { ", $it" }.orEmpty(),
                 style = MaterialTheme.typography.bodySmall,
             )
-            batteryLine(linked, live)?.let {
-                Text(text = it, style = MaterialTheme.typography.bodySmall)
-            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -77,7 +75,7 @@ fun BridgeCard(
 }
 
 /**
- * The watch's charge right under the link line.
+ * The watch's charge, appended to the link line after a comma.
  *
  * Uses the same forms as the notification, so the card and the notification never disagree about
  * whether a reading is fresh or charging. Nothing is printed without a number: an empty dash next to

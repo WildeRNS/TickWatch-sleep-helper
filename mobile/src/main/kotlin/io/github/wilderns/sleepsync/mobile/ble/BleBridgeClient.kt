@@ -73,6 +73,8 @@ class BleBridgeClient private constructor(context: Context) {
     private var writeQueue = ArrayDeque<ByteArray>()
     private val sent = HashSet<Int>()
     private var writing = false
+    /** Consecutive writes the stack refused without a single callback: a dead GATT binder looks like this. */
+    private var writeRefusals = 0
     private var attempt = 0
 
     /** Connects that ended without the bridge service; the watch is rebuilding itself meanwhile. */
@@ -165,12 +167,41 @@ class BleBridgeClient private constructor(context: Context) {
             writing = true
             characteristic.value = next
             characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-            if (!connection.writeCharacteristic(characteristic)) {
-                writing = false
-                Log.w(TAG, "writeCharacteristic refused, retrying in ${WRITE_RETRY_MS}ms")
-                handler.postDelayed({ pumpWrites(connection, characteristic) }, WRITE_RETRY_MS)
+            val accepted = runCatching { connection.writeCharacteristic(characteristic) }.getOrDefault(false)
+            if (accepted) return
+            writing = false
+            writeRefusals += 1
+            if (writeRefusals >= MAX_WRITE_REFUSALS) {
+                // When the Bluetooth process restarts under us the GATT binder dies: writeCharacteristic
+                // only logs DeadObjectException and returns false, no disconnect callback ever arrives,
+                // and the retry loop spins forever while the watch hears nothing. Retire the link and
+                // let the scanner find the watch again.
+                Log.w(TAG, "The link stopped accepting writes ($writeRefusals in a row), dropping it")
+                dropLink(connection)
+                return
             }
+            Log.w(TAG, "writeCharacteristic refused, retrying in ${WRITE_RETRY_MS}ms")
+            handler.postDelayed({ pumpWrites(connection, characteristic) }, WRITE_RETRY_MS)
         }
+    }
+
+    /** Tears a dead link down so the scanner can rediscover the watch. */
+    private fun dropLink(connection: BluetoothGatt) {
+        synchronized(writeLock) {
+            writing = false
+            writeRefusals = 0
+            writeQueue.clear()
+        }
+        subscribed = false
+        linked.value = false
+        transmit = null
+        sent.clear()
+        reassembler.reset()
+        if (gatt === connection) gatt = null
+        handler.removeCallbacksAndMessages(null)
+        runCatching { connection.disconnect() }
+        runCatching { connection.close() }
+        retryLater()
     }
 
     private fun retryLater() {
@@ -232,9 +263,9 @@ class BleBridgeClient private constructor(context: Context) {
                 connection.discoverServices()
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 Log.i(TAG, "Disconnected (status $status)")
-                subscribed = true
+                subscribed = false
                 missedServices = 0
-                linked.value = true
+                linked.value = false
                 sent.clear()
                 transmit = null
                 reassembler.reset()
@@ -319,6 +350,7 @@ class BleBridgeClient private constructor(context: Context) {
         ) {
             synchronized(writeLock) {
                 writing = false
+                writeRefusals = 0
                 // Without this the head of the queue was written forever: the callback advanced
                 // nothing, so the same frame went out again and again.
                 if (status == BluetoothGatt.GATT_SUCCESS) writeQueue.removeFirstOrNull()
@@ -374,6 +406,8 @@ class BleBridgeClient private constructor(context: Context) {
 
         private const val RETRY_MAX_MS = 120_000L
         private const val WRITE_RETRY_MS = 250L
+        /** Refusals in a row (~1.5 s at [WRITE_RETRY_MS]) after which the GATT link counts as dead. */
+        private const val MAX_WRITE_REFUSALS = 6
         private val CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
         @Volatile
