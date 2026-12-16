@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
 import android.util.Log
+import io.github.wilderns.sleepsync.shared.ble.QuietSync
 
 /**
  * Controls the system "Do not disturb" mode during sleep.
@@ -66,7 +67,16 @@ class DndController(context: Context) {
             return false
         }
         if (isApplied()) return true
-        val previous = manager.currentInterruptionFilter
+        // With quiet sync on, the DND state is mirrored from the other device, so it is not the
+        // wearer's own setting to preserve: it can be the phone's evening DND that the mirror set
+        // on the watch moments earlier. Remembering it left the watch in priority-only mode after
+        // the night (07:42, restored "important_interruptions" instead of off) because the phone
+        // had already left its own DND at 07:00.
+        val previous = if (QuietSync.enabled.value) {
+            NotificationManager.INTERRUPTION_FILTER_ALL
+        } else {
+            manager.currentInterruptionFilter
+        }
         prefs.edit()
             .putInt(KEY_PREVIOUS_FILTER, previous)
             .putBoolean(KEY_APPLIED, true)

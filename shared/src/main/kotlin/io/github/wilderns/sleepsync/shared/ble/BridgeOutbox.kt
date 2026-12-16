@@ -69,6 +69,9 @@ class BridgeOutbox(private val prefs: SharedPreferences) {
 
     fun pendingCount(): Int = load().size + ephemeral.size
 
+    /** Finished sessions still waiting: what is kept on disk, unlike the re-sent snapshots. */
+    fun storedCount(): Int = load().size
+
     fun clear() {
         ephemeral.clear()
         prefs.edit().remove(KEY_MESSAGES).apply()

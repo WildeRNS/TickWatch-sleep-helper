@@ -198,6 +198,12 @@ class SleepDetector(
         wakeCount += 1
         restlessRunMs = 0
         restlessRunStartMs = null
+        // The quiet run belongs to the stretch that just ended. Left running, the next quiet epoch
+        // re-confirms sleep at once from a start that long precedes the wake-up: the night of 15→16
+        // Dec was stored as 16.4 h asleep in a 10-hour session, with awake spans ending before they
+        // began, because the firmware-awake path does not pass the restless branch above.
+        quietRunMs = 0
+        quietRunStartMs = null
         wakeTriggers.clear()
         vendorAwakeSinceMs = null
     }
@@ -250,8 +256,12 @@ class SleepDetector(
         val movementScore = if (measured.isEmpty()) 0f else measured.map { it.movementStd }.average().toFloat()
         // A night in progress can be finished while the wearer is awake: the open stretch is closed
         // at the session end so "awake, but the night is not over" is measured, not lost.
-        val spans = awakeSpans.toMutableList()
-        awakeSinceMs?.let { spans += AwakeSpan(it, endMs) }
+        val spans = awakeSpans
+            .map { AwakeSpan(it.startUtcMs.coerceIn(startMs, endMs), it.endUtcMs.coerceIn(startMs, endMs)) }
+            .filter { it.endUtcMs > it.startUtcMs }
+            .toMutableList()
+        awakeSinceMs?.let { if (endMs > it) spans += AwakeSpan(it.coerceAtLeast(startMs), endMs) }
+        val durationMs = (endMs - startMs).coerceAtLeast(0L)
         return SleepSession(
             sessionId = sessionId,
             startUtcMs = startMs,
@@ -261,7 +271,7 @@ class SleepDetector(
             source = "wear:detector",
             asleepStartUtcMs = firstAsleepSinceMs ?: asleepSinceMs,
             asleepEndUtcMs = asleepUntilMs,
-            asleepMs = asleepTotalMs,
+            asleepMs = asleepTotalMs.coerceIn(0L, durationMs),
             awakeMs = spans.sumOf { it.durationMs },
             wakeCount = wakeCount,
             awakeSpans = spans,
@@ -337,21 +347,26 @@ class SleepDetector(
         if (quietRunStartMs == null) quietRunStartMs = epoch.startMs
         quietRunMs += epoch.durationMs
         if (!asleep && quietRunMs >= QUIET_TO_SLEEP_MS) {
+            val quietStart = quietRunStartMs ?: epoch.startMs
             asleep = true
-            asleepSinceMs = quietRunStartMs
+            asleepSinceMs = quietStart
             // The quiet stretch that confirmed sleep is sleep as well, and the reported onset is its
             // start: counting only from the confirming epoch would lose ten minutes at every re-sleep.
             asleepTotalMs += quietRunMs - epoch.durationMs
-            // The wearer fell asleep again: close the awake stretch here, not at the moment the
-            // quiet threshold was crossed, so the reported wake-up is only as long as it lasted.
+            // The wearer fell asleep again: close the awake stretch where the quiet run began, not at
+            // the moment the threshold was crossed, so the reported wake-up is only as long as it
+            // lasted. A span that would end before it starts is dropped rather than stored inverted.
             val awakeFrom = awakeSinceMs
             if (awakeFrom != null) {
-                awakeSpans += AwakeSpan(awakeFrom, quietRunStartMs ?: epoch.startMs)
+                val awakeUntil = quietStart.coerceAtLeast(awakeFrom)
+                if (awakeUntil > awakeFrom) awakeSpans += AwakeSpan(awakeFrom, awakeUntil)
                 awakeSinceMs = null
             }
-            if (firstAsleepSinceMs == null) firstAsleepSinceMs = quietRunStartMs
-            // A new sleep starts with a clean slate: triggers and vendor codes from the previous
-            // stretch must not count towards ending this one.
+            if (firstAsleepSinceMs == null) firstAsleepSinceMs = quietStart
+            // A new sleep starts with a clean slate: triggers, vendor codes and the quiet run of the
+            // previous stretch must not count towards ending this one.
+            quietRunMs = 0
+            quietRunStartMs = null
             wakeTriggers.clear()
             vendorAwakeSinceMs = null
         }

@@ -195,33 +195,80 @@ class BleBridgeServer private constructor(context: Context) {
         flush()
     }
 
-    /** How many messages still wait for the phone; the watch UI shows this as "not sent". */
-    fun pending(): Int = outbox.pendingCount()
+    /**
+     * How many finished nights still wait for the phone: the watch UI shows this as "not sent".
+     *
+     * Only stored sessions count. State/schedule snapshots are re-sent from the current state on every
+     * reconnect and keeping them in this number made the screen report "4 sessions queued" with no
+     * session in the outbox at all.
+     */
+    fun pending(): Int = outbox.storedCount()
 
-    /** Push whatever is in the outbox to the connected phone. */
+    /** Push whatever is in the outbox to the connected phone, paced as described at [sendPaced]. */
     fun flush() {
+        // Notifications sent before the phone wrote the notify descriptor are dropped without an
+        // error while the entry is already marked as sent: a session flushed at the connect event sat
+        // in the queue for days until something cleared that mark. Wait for the subscription.
+        if (!subscribed) return
         val device = central ?: return
         val server = gattServer ?: return
         val characteristic = server.getService(UUID.fromString(BleIds.SERVICE))
             ?.getCharacteristic(UUID.fromString(BleIds.TO_PHONE)) ?: return
 
         val chunkSize = (mtu - 3 - BleFrames.HEADER_SIZE).coerceAtLeast(BleFrames.MIN_CHUNK)
+        val frames = ArrayList<ByteArray>()
         for (entry in outbox.all().filterNot { it.id in sent }) {
             sent += entry.id
-            val frames = BleFrames.encode(entry.id, entry.payload, chunkSize)
-            for (frame in frames) {
-                characteristic.value = frame
-                characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-                val sent = runCatching { server.notifyCharacteristicChanged(device, characteristic, false) }
-                    .getOrDefault(false)
-                if (!sent) {
-                    Log.w(TAG, "Notify failed, ${outbox.pendingCount()} message(s) still queued")
-                    return
-                }
-            }
+            val encoded = BleFrames.encode(entry.id, entry.payload, chunkSize)
+            Log.i(TAG, "Queued ${kindOf(entry.payload)} #${entry.id}: ${entry.payload.size} bytes, ${encoded.size} frame(s)")
+            frames += encoded
         }
+        if (frames.isEmpty()) return
         Log.i(TAG, "Bridge flushed ${outbox.pendingCount()} message(s)")
+        // Every transmission is posted, so two flushes cannot interleave their frames on the shared
+        // characteristic object and a stretch of frames cannot block the caller's thread.
+        watchdogHandler.post { sendPaced(device, server, characteristic, frames, 0) }
     }
+
+    /**
+     * Sends [frames] in short bursts with a pause between them.
+     *
+     * A session with many awake stretches is a few dozen notifications at MTU 517. Notifying them
+     * back to back overruns the controller's buffer: the phone quietly receives a prefix, the message
+     * is never reassembled nor acknowledged, and the next reconnect flushes the same bytes again.
+     * Four frames per burst keeps the phone ahead and still sends a whole night in well under a second.
+     */
+    private fun sendPaced(
+        device: BluetoothDevice,
+        server: BluetoothGattServer,
+        characteristic: BluetoothGattCharacteristic,
+        frames: List<ByteArray>,
+        from: Int,
+    ) {
+        if (central !== device || gattServer !== server) return
+        var index = from
+        val until = minOf(frames.size, from + FRAMES_PER_BURST)
+        while (index < until) {
+            characteristic.value = frames[index]
+            characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+            val accepted = runCatching { server.notifyCharacteristicChanged(device, characteristic, false) }
+                .getOrDefault(false)
+            if (!accepted) {
+                Log.w(TAG, "Notify failed at frame $index of ${frames.size}, ${outbox.pendingCount()} message(s) still queued")
+                return
+            }
+            index += 1
+        }
+        if (index < frames.size) {
+            watchdogHandler.postDelayed(
+                { sendPaced(device, server, characteristic, frames, index) },
+                FRAMES_BURST_PAUSE_MS,
+            )
+        }
+    }
+
+    private fun kindOf(payload: ByteArray): String =
+        BridgeMessage.decode(payload)?.let { it::class.simpleName } ?: "unknown"
 
     fun stop() {
         watchdogHandler.removeCallbacks(watchdog)
@@ -322,6 +369,12 @@ class BleBridgeServer private constructor(context: Context) {
                     central = null
                     sent.clear()
                     reassembler.reset()
+                }
+                if (subscribed && central != null) {
+                    // Anything still unacknowledged is retried on every tick: a burst the phone never
+                    // reassembled must not wait for a link drop to be sent again.
+                    sent.clear()
+                    flush()
                 }
                 startAdvertising()
             }.onFailure { Log.w(TAG, "Bridge watchdog failed", it) }
@@ -480,13 +533,18 @@ class BleBridgeServer private constructor(context: Context) {
                         }
                     }
                 }
-                TrackingState.pendingSessions.value = outbox.pendingCount()
+                TrackingState.pendingSessions.value = outbox.storedCount()
                 Log.i(TAG, "Phone acknowledged ${message.messageId}, ${outbox.pendingCount()} left")
                 return
             }
-            // Acknowledge storage so the phone may drop its copy.
+            // Acknowledge storage so the phone may drop its copy, but only once the message is handled:
+            // an exception here must leave it queued on the phone rather than swallow it.
+            val handled = runCatching { listener?.invoke(message) }
+            if (handled.isFailure) {
+                Log.w(TAG, "Cannot handle a message from the phone, leaving it queued", handled.exceptionOrNull())
+                return
+            }
             send(BridgeMessage.Ack(received.messageId))
-            listener?.invoke(message)
         }
     }
 
@@ -496,6 +554,10 @@ class BleBridgeServer private constructor(context: Context) {
     companion object {
         const val TAG = "BleBridge"
         const val WATCHDOG_MS = 60_000L
+
+        /** Frames notified back to back before a pause; see [sendPaced]. */
+        private const val FRAMES_PER_BURST = 4
+        private const val FRAMES_BURST_PAUSE_MS = 40L
 
         /** Pause before rebuilding the peripheral, so the stack can finish tearing the old one down. */
         private const val RESTART_DELAY_MS = 3_000L

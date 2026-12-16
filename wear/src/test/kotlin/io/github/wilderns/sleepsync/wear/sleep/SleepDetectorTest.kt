@@ -335,6 +335,45 @@ class SleepDetectorTest {
     }
 
     @Test
+    fun `wakes from the vendor code do not double count sleep or invert awake spans`() {
+        // The night of 15→16 Dec: wakes confirmed by the firmware's awake code (through poll, so not
+        // the restless branch) left the quiet run unreset. Every re-sleep then added the whole stretch
+        // again to asleepTotalMs — 16.4 h asleep inside a 10-hour session — and closed the awake span
+        // at a start that preceded it.
+        val detector = SleepDetector()
+        detector.begin(start)
+        detector.poll(start + 30 * minute)
+        assertTrue(detector.asleep)
+
+        var at = start + 30 * minute
+        repeat(3) {
+            detector.noteVendorState(awake = true, timestampMs = at + minute)
+            detector.poll(at + 12 * minute)
+            assertFalse("Ten minutes of the awake code end sleep", detector.asleep)
+            detector.noteVendorState(awake = false, timestampMs = at + 12 * minute)
+            detector.poll(at + 40 * minute)
+            assertTrue("Quiet again puts the wearer back to sleep", detector.asleep)
+            at += 40 * minute
+        }
+        val end = at
+        val session = detector.buildSession("night", start, end)
+
+        assertEquals(3, session.wakeCount)
+        assertTrue(
+            "Asleep ${session.asleepMs / minute} min must fit in ${(end - start) / minute} min",
+            session.asleepMs <= end - start,
+        )
+        assertEquals("Awake time is the sum of the spans", session.awakeMs, session.awakeSpans.sumOf { it.durationMs })
+        for (span in session.awakeSpans) {
+            assertTrue("Span ${span.startUtcMs}..${span.endUtcMs} is inverted", span.endUtcMs > span.startUtcMs)
+        }
+        val ordered = session.awakeSpans.sortedBy { it.startUtcMs }
+        for (index in 1 until ordered.size) {
+            assertTrue("Awake spans overlap", ordered[index].startUtcMs >= ordered[index - 1].endUtcMs)
+        }
+    }
+
+    @Test
     fun `missing samples keep sleep going instead of waking it up`() {
         val detector = SleepDetector()
         detector.feed(start, 30 * minute, noiseAmplitude = 0.02f)

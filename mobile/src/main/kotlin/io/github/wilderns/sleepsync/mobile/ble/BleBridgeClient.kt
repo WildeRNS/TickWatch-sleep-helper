@@ -388,8 +388,14 @@ class BleBridgeClient private constructor(context: Context) {
             Log.i(TAG, "Watch acknowledged ${message.messageId}, ${outbox.pendingCount()} left")
             return
         }
+        // Ack only after the handler has stored the message: a session the phone could not save must
+        // stay in the watch's queue for a retry, not vanish behind an acknowledgement.
+        val handled = runCatching { listener?.invoke(message) }
+        if (handled.isFailure) {
+            Log.w(TAG, "Cannot handle a message from the watch, leaving it queued", handled.exceptionOrNull())
+            return
+        }
         send(BridgeMessage.Ack(received.messageId))
-        listener?.invoke(message)
     }
 
     private fun permitted(permission: String): Boolean =
