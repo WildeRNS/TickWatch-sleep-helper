@@ -28,6 +28,12 @@ object TrackingState {
     /** Live verdict of the sleep detector, mirrored for the UI. */
     val asleep = MutableStateFlow(false)
 
+    /**
+     * Last time the phone reported its screen on. DND is held back while it is fresh: the wearer is
+     * still awake in bed with the phone, even if the watch has seen nothing but stillness.
+     */
+    val phoneUsedAtMs = MutableStateFlow(0L)
+
     /** Last live state published to the phone; the bridge re-sends it after a reconnect. */
     val liveBridgeState = MutableStateFlow<BridgeMessage.State?>(null)
 

@@ -67,6 +67,20 @@ sealed interface BridgeMessage {
     @SerialName("session")
     data class Session(val payload: String) : BridgeMessage
 
+    /**
+     * What the phone's screen is doing right now, i.e. is the wearer still using it.
+     *
+     * The watch only knows motion: lying in bed reading on the phone looks exactly like sleeping, so
+     * DND was armed at 22:20 while the wearer was still awake. The phone reports this on every screen
+     * change and answers each watch heartbeat with the current value.
+     */
+    @Serializable
+    @SerialName("phone")
+    data class Phone(
+        val screenOn: Boolean,
+        val atUtcMs: Long = 0L,
+    ) : BridgeMessage
+
     /** DND/ringer state, mirrored in both directions; [origin] stops an echo loop. */
     @Serializable
     @SerialName("quiet")

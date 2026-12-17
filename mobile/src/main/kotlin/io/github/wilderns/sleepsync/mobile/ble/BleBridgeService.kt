@@ -12,6 +12,7 @@ import android.content.IntentFilter
 import android.media.AudioManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.util.Log
 import io.github.wilderns.sleepsync.mobile.MainActivity
 import io.github.wilderns.sleepsync.mobile.R
@@ -88,6 +89,7 @@ class BleBridgeService : Service() {
             )
             sendQuiet()
             sendSchedule()
+            sendPhoneActivity()
         }
         client.start()
         registerQuietReceiver()
@@ -170,6 +172,9 @@ class BleBridgeService : Service() {
                 LiveStateRepository.get(this).update(live)
                 HomeAssistantPublisher.get(this).onState(live)
                 Log.i(TAG, "Watch state: asleep=${message.asleep} minutes=${message.minutes}")
+                // Every heartbeat from the watch is answered with the current screen state: that is
+                // how the watch knows whether the wearer is still awake in bed with the phone.
+                sendPhoneActivity()
             }
 
             is BridgeMessage.Session -> {
@@ -219,6 +224,9 @@ class BleBridgeService : Service() {
 
             is BridgeMessage.Ack -> Unit
 
+            // Only the phone sends a phone state; hearing one back would be a protocol mistake.
+            is BridgeMessage.Phone -> Unit
+
             // Only the phone sends a wake request; hearing one back would be a protocol mistake.
             is BridgeMessage.WakeRequest -> Log.w(TAG, "Ignoring a wake request on the phone side")
         }
@@ -229,9 +237,16 @@ class BleBridgeService : Service() {
         val filter = IntentFilter().apply {
             addAction(NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED)
             addAction(AudioManager.RINGER_MODE_CHANGED_ACTION)
+            // Reading in bed is not sleep: the watch holds DND back while the screen is in use.
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
         }
         val broadcastReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
+                if (intent.action == Intent.ACTION_SCREEN_ON || intent.action == Intent.ACTION_SCREEN_OFF) {
+                    sendPhoneActivity()
+                    return
+                }
                 sendQuiet()
             }
         }
@@ -243,6 +258,22 @@ class BleBridgeService : Service() {
             }
             receiver = broadcastReceiver
         }.onFailure { Log.w(TAG, "Cannot watch the quiet state", it) }
+    }
+
+    private var lastSentScreenOn: Boolean? = null
+    private var lastSentScreenAtMs = 0L
+
+    /** Tells the watch whether this phone's screen is on; the watch answers with DND gating. */
+    private fun sendPhoneActivity() {
+        val screenOn = getSystemService(PowerManager::class.java)?.isInteractive == true
+        val now = System.currentTimeMillis()
+        // Three GATT callbacks announce one connection; one message says the same thing. A heartbeat
+        // answer still goes out when nothing changed, because the watch ages its timestamp out.
+        if (screenOn == lastSentScreenOn && now - lastSentScreenAtMs < 3_000L) return
+        lastSentScreenOn = screenOn
+        lastSentScreenAtMs = now
+        BleBridgeClient.get(this).send(BridgeMessage.Phone(screenOn = screenOn, atUtcMs = now))
+        Log.i(TAG, "Sent the phone screen state: on=$screenOn")
     }
 
     /** Sends the current DND/ringer state unless sync is off or it is the state we just applied. */

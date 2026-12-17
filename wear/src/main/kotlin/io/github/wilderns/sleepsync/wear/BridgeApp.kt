@@ -140,6 +140,13 @@ class BridgeApp : Application() {
                 lastSentQuiet = readQuietKey()
             }
 
+            is BridgeMessage.Phone -> {
+                // Only an "on" report matters; the timestamp ages out by itself when the phone is not
+                // heard from, so a dead link cannot hold DND off for the whole night.
+                if (message.screenOn) TrackingState.phoneUsedAtMs.value = System.currentTimeMillis()
+                Log.i("BleBridge", "Phone screen on=${message.screenOn}")
+            }
+
             is BridgeMessage.Schedule -> {
                 if (message.origin == BridgeMessage.ORIGIN_WATCH) return
                 val local = ScheduleStamp.changedAt(this)

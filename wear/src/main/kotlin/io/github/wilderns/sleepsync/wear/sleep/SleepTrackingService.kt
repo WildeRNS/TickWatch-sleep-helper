@@ -445,10 +445,21 @@ class SleepTrackingService : LifecycleService() {
         val dnd = DndController(this)
         val schedule = SleepScheduleStore(this).load()
         val asleep = detector?.asleep == true
-        val shouldBeOn = schedule.dndWhileSleeping && asleep
+        val now = System.currentTimeMillis()
+        val since = detector?.asleepSinceMs
+        // DND belongs to a night that is well under way, not to the first ten quiet minutes: the wearer
+        // may still be awake in bed with the phone (DND went on at 22:20 on 16→17 Dec).
+        val armed = DndGate.shouldArmDnd(
+            asleep = asleep,
+            asleepSinceUtcMs = since,
+            phoneUsedAtUtcMs = TrackingState.phoneUsedAtMs.value,
+            nowUtcMs = now,
+        )
+        val shouldBeOn = schedule.dndWhileSleeping && armed
         if (shouldBeOn && !dnd.isApplied()) {
             TrackingState.dndActive.value = dnd.enable()
-            Log.i(TAG, "DND during sleep: ${TrackingState.dndActive.value} (sleep detected)")
+            Log.i(TAG, "DND during sleep: ${TrackingState.dndActive.value} (asleep ${(now - (since ?: now)) / 60_000L} min, phone quiet)")
+            trace("dnd armed after ${(now - (since ?: now)) / 60_000L} min asleep")
         } else if (!shouldBeOn && dnd.isApplied()) {
             dnd.restore()
             TrackingState.dndActive.value = false
