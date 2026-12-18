@@ -33,9 +33,24 @@ object QuietControl {
     /** @return true when the value actually changed, so the caller can decide about re-broadcasting. */
     fun apply(context: Context, target: QuietSnapshot): Boolean {
         var changed = false
-        val current = read(context)
-        if (current == null) return false
+        val first = read(context) ?: return false
 
+        // The ringer goes first. On the phone, changing the ringer mode from the outside re-derives
+        // the implicit DND state: on 18 Dec the phone dropped a DND that was already on
+        // ("set_zen_mode: off, ringerModeExternal") right after the watch's ringer was applied, and
+        // the filter write that came before it was silently discarded. So the filter is written
+        // last, against a fresh read taken after the ringer move.
+        if (first.ringerMode != target.ringerMode) {
+            val audio = context.getSystemService(AudioManager::class.java)
+            if (audio != null) {
+                runCatching {
+                    audio.ringerMode = target.ringerMode
+                    changed = true
+                }.onFailure { Log.w(TAG, "Cannot change the ringer mode", it) }
+            }
+        }
+
+        val current = read(context) ?: return changed
         if (current.dnd != target.dnd) {
             val notifications = context.getSystemService(NotificationManager::class.java)
             if (notifications != null && notifications.isNotificationPolicyAccessGranted) {
@@ -48,16 +63,6 @@ object QuietControl {
                 }.onFailure { Log.w(TAG, "Cannot change the interruption filter", it) }
             } else {
                 Log.w(TAG, "No notification-policy access, DND stays ${current.dnd}")
-            }
-        }
-
-        if (current.ringerMode != target.ringerMode) {
-            val audio = context.getSystemService(AudioManager::class.java)
-            if (audio != null) {
-                runCatching {
-                    audio.ringerMode = target.ringerMode
-                    changed = true
-                }.onFailure { Log.w(TAG, "Cannot change the ringer mode", it) }
             }
         }
         return changed

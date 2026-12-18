@@ -64,6 +64,11 @@
             android:name=".ble.KeepAliveReceiver"
             android:exported="false" />
 
+        <!-- Window-edge alarms of the phone-only "DND while the watch is charging" schedule. -->
+        <receiver
+            android:name=".dnd.ChargerDndReceiver"
+            android:exported="false" />
+
         <receiver
             android:name=".ble.BootReceiver"
             android:exported="true"

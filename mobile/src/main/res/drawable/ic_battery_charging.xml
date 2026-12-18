@@ -1,19 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Small icon for the bridge notification while the watch sits on the charger. -->
+<!--
+    Status-bar icon while the watch sits on the charger: a full horizontal battery with the cap on
+    the right and the bolt cut out of the filled body (evenOdd), the shape Android itself uses for
+    "charging". A notification small icon keeps only alpha, so the lightning has to be an opening in
+    a solid body: an outline with a thin bolt read as a grey smudge at 16 dp.
+-->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
     <path
-        android:pathData="M4.5,7.5 h11 a1.2,1.2 0 0 1 1.2,1.2 v6.6 a1.2,1.2 0 0 1 -1.2,1.2 h-11 a1.2,1.2 0 0 1 -1.2,-1.2 v-6.6 a1.2,1.2 0 0 1 1.2,-1.2 z"
-        android:fillColor="#00000000"
-        android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="1.6" />
+        android:fillType="evenOdd"
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M3.6,6.2 H17.9 A1.8,1.8 0 0 1 19.7,8.0 V16.0 A1.8,1.8 0 0 1 17.9,17.8 H3.6 A1.8,1.8 0 0 1 1.8,16.0 V8.0 A1.8,1.8 0 0 1 3.6,6.2 Z M13.9,6.9 L8.8,12.6 H11.6 L10.3,17.1 L15.6,11.1 H12.8 Z" />
     <path
-        android:pathData="M16.7,10.4 h0.9 a0.7,0.7 0 0 1 0.7,0.7 v1.8 a0.7,0.7 0 0 1 -0.7,0.7 h-0.9 z"
-        android:fillColor="#FFFFFFFF" />
-    <path
-        android:pathData="M10.4,8.3 L7.2,12.7 h2.2 L9,15.7 L12.2,11.3 h-2.2 z"
-        android:fillColor="#FFFFFFFF" />
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M20.7,9.7 H21.8 A0.9,0.9 0 0 1 22.7,10.6 V13.4 A0.9,0.9 0 0 1 21.8,14.3 H20.7 Z" />
 </vector>

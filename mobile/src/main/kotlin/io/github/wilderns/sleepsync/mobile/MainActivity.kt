@@ -63,6 +63,7 @@ import io.github.wilderns.sleepsync.mobile.ui.BridgeCard
 import io.github.wilderns.sleepsync.mobile.ui.HomeAssistantCard
 import io.github.wilderns.sleepsync.mobile.data.SettingsRepository
 import io.github.wilderns.sleepsync.mobile.ble.BleBridgeClient
+import io.github.wilderns.sleepsync.mobile.dnd.ChargerDnd
 import io.github.wilderns.sleepsync.mobile.data.SleepRepository
 import io.github.wilderns.sleepsync.shared.ble.BridgeMessage
 import io.github.wilderns.sleepsync.shared.ble.QuietSync
@@ -108,7 +109,11 @@ fun MobileApp() {
     val bridgeLinked by BleBridgeClient.get(context).linked.collectAsStateWithLifecycle()
     val syncQuiet by QuietSync.enabled.collectAsStateWithLifecycle()
     val richNotification by BridgeUiPrefs.rich.collectAsStateWithLifecycle()
-    LaunchedEffect(Unit) { BridgeUiPrefs.load(context) }
+    val chargerDnd by ChargerDnd.settings.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) {
+        BridgeUiPrefs.load(context)
+        ChargerDnd.load(context)
+    }
     val publisher = remember { HomeAssistantPublisher.get(context) }
     LaunchedEffect(Unit) { publisher.start() }
     // The bridge is a scanning GATT central and posts an ongoing notification: on a fresh install
@@ -185,7 +190,15 @@ fun MobileApp() {
             item { LiveStateCard(live) }
             item { LastNightCard(haSettings, lastNight, lastNightLoaded) }
             item { HomeAssistantCard(haSettings) { HomeAssistantStore.get(context).save(it); publisher.republish() } }
-            item { ScheduleCard(schedule, synced, ::persist) }
+            item {
+                ScheduleCard(
+                    schedule = schedule,
+                    synced = synced,
+                    onChange = ::persist,
+                    chargerDnd = chargerDnd,
+                    onChargerDndChange = { value -> ChargerDnd.update(context, value) },
+                )
+            }
 
             if (sessions.isEmpty()) {
                 item { EmptyHint() }
@@ -318,6 +331,8 @@ private fun ScheduleCard(
     schedule: SleepSchedule,
     synced: Boolean,
     onChange: (SleepSchedule) -> Unit,
+    chargerDnd: ChargerDnd.Settings,
+    onChargerDndChange: (ChargerDnd.Settings) -> Unit,
 ) {
     val context = LocalContext.current
 
@@ -405,6 +420,43 @@ private fun ScheduleCard(
                     },
                 ) {
                     Text(stringResource(R.string.button_silent_end, schedule.silentEndLabel))
+                }
+            }
+
+            // Phone-only: the watch does nothing on the charger, this phone puts itself into DND.
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(R.string.label_charger_dnd),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Switch(
+                    checked = chargerDnd.enabled,
+                    onCheckedChange = { onChargerDndChange(chargerDnd.copy(enabled = it)) },
+                )
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = {
+                        pickTime(context, chargerDnd.startMinuteOfDay) {
+                            onChargerDndChange(chargerDnd.copy(startMinuteOfDay = it))
+                        }
+                    },
+                ) {
+                    Text(stringResource(R.string.button_charger_start, chargerDnd.startLabel))
+                }
+                OutlinedButton(
+                    onClick = {
+                        pickTime(context, chargerDnd.endMinuteOfDay) {
+                            onChargerDndChange(chargerDnd.copy(endMinuteOfDay = it))
+                        }
+                    },
+                ) {
+                    Text(stringResource(R.string.button_charger_end, chargerDnd.endLabel))
                 }
             }
 

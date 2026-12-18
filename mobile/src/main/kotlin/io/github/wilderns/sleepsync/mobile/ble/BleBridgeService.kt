@@ -17,6 +17,7 @@ import android.util.Log
 import io.github.wilderns.sleepsync.mobile.MainActivity
 import io.github.wilderns.sleepsync.mobile.R
 import io.github.wilderns.sleepsync.mobile.data.BridgeUiPrefs
+import io.github.wilderns.sleepsync.mobile.dnd.ChargerDnd
 import io.github.wilderns.sleepsync.mobile.data.SettingsRepository
 import io.github.wilderns.sleepsync.mobile.data.LiveStateRepository
 import io.github.wilderns.sleepsync.mobile.data.SleepRepository
@@ -64,6 +65,7 @@ class BleBridgeService : Service() {
     override fun onCreate() {
         super.onCreate()
         BridgeUiPrefs.load(this)
+        ChargerDnd.load(this)
         startForeground(NOTIFICATION_ID, notification(currentInput()))
         // The notification is a status line: it follows the watch state, the link, the sync switch
         // and this phone's own display preference.
@@ -93,6 +95,10 @@ class BleBridgeService : Service() {
         }
         client.start()
         registerQuietReceiver()
+        // The stored "watch is charging" flag outlived the process and a window edge may have passed
+        // while nothing was armed, so the charger schedule is re-evaluated on every service start.
+        ChargerDnd.sync(this, "service start")
+        ChargerDnd.rearm(this)
         Log.i(TAG, "Bridge service started")
     }
 
@@ -175,6 +181,10 @@ class BleBridgeService : Service() {
                 // Every heartbeat from the watch is answered with the current screen state: that is
                 // how the watch knows whether the wearer is still awake in bed with the phone.
                 sendPhoneActivity()
+                // The charging flag decides the phone's own DND window: state messages are the only
+                // place it changes, so both the sync and the next window edge belong here.
+                ChargerDnd.sync(this, "watch state")
+                ChargerDnd.rearm(this)
             }
 
             is BridgeMessage.Session -> {
@@ -194,7 +204,9 @@ class BleBridgeService : Service() {
                         return
                     }
                     val target = QuietSnapshot(dnd = message.dnd, ringerMode = message.ringerMode)
-                    val changed = QuietControl.apply(this, target)
+                    // The charger window is merged in: the watch on the charger reports DND off, and
+                    // that "off" must not undo the phone's own charger DND.
+                    val changed = ChargerDnd.onWatchQuiet(this, target)
                     lastSentQuiet = QuietControl.read(this)
                     Log.i(TAG, "Applied the watch quiet state: $target changed=$changed")
                 }
@@ -204,6 +216,7 @@ class BleBridgeService : Service() {
                 if (message.origin == BridgeMessage.ORIGIN_PHONE) return
                 val applied = QuietSync.applyRemote(this, message.syncQuiet, message.atUtcMs)
                 lastSentQuiet = null
+                ChargerDnd.sync(this, "quiet sync changed")
                 Log.i(TAG, "Watch set quiet sync to ${message.syncQuiet} applied=$applied")
             }
 
@@ -281,6 +294,13 @@ class BleBridgeService : Service() {
         if (!QuietSync.enabled.value) return
         val snapshot = QuietControl.read(this) ?: return
         if (snapshot.sameAs(lastSentQuiet)) return
+        // The charger window puts this phone into DND while the watch sits on the charger; the watch
+        // does nothing in this mode, so its own DND must not be switched on to mirror ours.
+        if (snapshot.dnd && ChargerDnd.holdsDnd(this)) {
+            lastSentQuiet = snapshot
+            Log.i(TAG, "Not sending the phone quiet state: this DND is the charger schedule's")
+            return
+        }
         lastSentQuiet = snapshot
         BleBridgeClient.get(this).send(
             BridgeMessage.Quiet(

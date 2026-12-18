@@ -9,6 +9,9 @@
     <string name="label_silent_mode">Беззвучний режим за розкладом</string>
     <string name="button_silent_start">Беззвучно з %1$s</string>
     <string name="button_silent_end">Беззвучно до %1$s</string>
+    <string name="label_charger_dnd">Не турбувати, коли годинник на зарядці</string>
+    <string name="button_charger_start">DND на зарядці з %1$s</string>
+    <string name="button_charger_end">DND на зарядці до %1$s</string>
     <string name="status_synced">Синхронізовано з годинником</string>
     <string name="status_not_synced">Годинник недоступний — зміни застосуються, коли він буде в мережі</string>
     <string name="empty_title">Даних ще немає</string>
@@ -57,7 +60,7 @@
     <string name="bridge_status_asleep_woke">😴 Сон, прокидався %1$s×</string>
     <string name="bridge_status_battery_no_link">🔋 —</string>
     <string name="bridge_status_tracking">⏱ Відслідковується</string>
-    <string name="bridge_status_idle">⏸ Не відслідковується</string>
+    <string name="bridge_status_idle">⏸ Сон не відслідковується</string>
     <string name="bridge_status_waking">⏳ Завершую сесію…</string>
     <string name="notif_action_wake">Я проснувся</string>
     <string name="history_clear_all">Очистити всю історію</string>

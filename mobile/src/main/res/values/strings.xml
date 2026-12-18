@@ -9,6 +9,9 @@
     <string name="label_silent_mode">Vibrate mode by schedule</string>
     <string name="button_silent_start">Silent from %1$s</string>
     <string name="button_silent_end">Silent until %1$s</string>
+    <string name="label_charger_dnd">Do not disturb while the watch is charging</string>
+    <string name="button_charger_start">Charging DND from %1$s</string>
+    <string name="button_charger_end">Charging DND until %1$s</string>
     <string name="status_synced">Synced with the watch</string>
     <string name="status_not_synced">Watch unreachable — changes apply once it is back online</string>
     <string name="empty_title">No data yet</string>
@@ -57,7 +60,7 @@
     <string name="bridge_status_asleep_woke">😴 Sleeping, woke %1$s×</string>
     <string name="bridge_status_battery_no_link">🔋 —</string>
     <string name="bridge_status_tracking">⏱ Tracking</string>
-    <string name="bridge_status_idle">⏸ Idle</string>
+    <string name="bridge_status_idle">⏸ Sleep not tracked</string>
     <string name="bridge_status_waking">⏳ Finishing the session…</string>
     <string name="notif_action_wake">I’m awake</string>
     <string name="history_clear_all">Clear all history</string>
