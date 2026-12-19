@@ -18,6 +18,7 @@ import io.github.wilderns.sleepsync.mobile.MainActivity
 import io.github.wilderns.sleepsync.mobile.R
 import io.github.wilderns.sleepsync.mobile.data.BridgeUiPrefs
 import io.github.wilderns.sleepsync.mobile.dnd.ChargerDnd
+import io.github.wilderns.sleepsync.mobile.dnd.MirrorDndWatchdog
 import io.github.wilderns.sleepsync.mobile.data.SettingsRepository
 import io.github.wilderns.sleepsync.mobile.data.LiveStateRepository
 import io.github.wilderns.sleepsync.mobile.data.SleepRepository
@@ -117,7 +118,8 @@ class BleBridgeService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_WAKE) requestWake()
-        BleBridgeClient.get(this).start()
+        if (intent?.action == ACTION_KEEP_ALIVE_START) BleBridgeClient.get(this).reconnect()
+        else BleBridgeClient.get(this).start()
         return START_STICKY
     }
 
@@ -207,6 +209,9 @@ class BleBridgeService : Service() {
                     // The charger window is merged in: the watch on the charger reports DND off, and
                     // that "off" must not undo the phone's own charger DND.
                     val changed = ChargerDnd.onWatchQuiet(this, target)
+                    // A mirrored DND must not outlive the link that reported it (see the watchdog).
+                    if (QuietControl.read(this)?.dnd == true) MirrorDndWatchdog.arm(this)
+                    else MirrorDndWatchdog.disarm(this)
                     lastSentQuiet = QuietControl.read(this)
                     Log.i(TAG, "Applied the watch quiet state: $target changed=$changed")
                 }
@@ -457,6 +462,15 @@ class BleBridgeService : Service() {
 
         /** Notification action: finish the running night from the phone. */
         const val ACTION_WAKE = "io.github.wilderns.sleepsync.mobile.WAKE"
+
+        /** Start action of the keep-alive alarm: a fresh scan attempt, not just "is it running". */
+        const val ACTION_KEEP_ALIVE_START = "io.github.wilderns.sleepsync.mobile.KEEP_ALIVE_START"
+
+        fun keepAlive(context: Context) {
+            val intent = Intent(context, BleBridgeService::class.java).setAction(ACTION_KEEP_ALIVE_START)
+            runCatching { context.startForegroundService(intent) }
+                .onFailure { Log.w(TAG, "Cannot start the bridge service from the keep-alive", it) }
+        }
 
         fun start(context: Context) {
             val intent = Intent(context, BleBridgeService::class.java)

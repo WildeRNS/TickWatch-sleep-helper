@@ -20,6 +20,16 @@ import kotlinx.serialization.json.Json
  */
 class BridgeOutbox(private val prefs: SharedPreferences) {
 
+    /**
+     * Guards [ephemeral] and the read-modify-write of the stored list.
+     *
+     * The quiet broadcast receiver runs on the main thread while GATT callbacks touch the same
+     * outbox from another; an unsynchronised `removeAll {}` on 19 Dec threw
+     * "IndexOutOfBoundsException: Index: 1, Size: 1" out of `BridgeOutbox.add` and took the whole
+     * watch app down mid-bridge.
+     */
+    private val lock = Any()
+
     /** Messages that live only for this process; see the class note. */
     private val ephemeral = mutableListOf<Pair<Int, ByteArray>>()
 
@@ -35,7 +45,7 @@ class BridgeOutbox(private val prefs: SharedPreferences) {
      * [synchronous] commits to disk before returning: a session saved from `onDestroy` has no process
      * left to finish an asynchronous write, and losing it there means losing a whole night.
      */
-    fun add(message: BridgeMessage, keep: Boolean = true, synchronous: Boolean = false): Int {
+    fun add(message: BridgeMessage, keep: Boolean = true, synchronous: Boolean = false): Int = synchronized(lock) {
         val id = nextId(synchronous)
         if (!keep) {
             // A snapshot supersedes the previous one of its own type: the current state is re-sent on
@@ -43,7 +53,7 @@ class BridgeOutbox(private val prefs: SharedPreferences) {
             // dozens of pending messages while the peer happily acknowledged the newest ones.
             ephemeral.removeAll { kindOf(it.second) == kindOf(message) }
             ephemeral += id to BridgeMessage.encode(message)
-            return id
+            return@synchronized id
         }
         val updated = load().filterNot { it.first == id } + (id to BridgeMessage.encode(message))
         write(updated, synchronous)
@@ -52,7 +62,7 @@ class BridgeOutbox(private val prefs: SharedPreferences) {
             write(updated.sortedBy { it.first }.takeLast(MAX_MESSAGES))
             Log.w(TAG, "Outbox over $MAX_MESSAGES messages, dropping the oldest")
         }
-        return id
+        id
     }
 
     /** Snapshot type, used to supersede the previous copy of the same kind. */
@@ -60,21 +70,25 @@ class BridgeOutbox(private val prefs: SharedPreferences) {
 
     private fun kindOf(payload: ByteArray): String? = BridgeMessage.decode(payload)?.let { it::class.simpleName }
 
-    fun all(): List<Entry> = (load() + ephemeral).map { Entry(it.first, it.second) }
+    fun all(): List<Entry> = synchronized(lock) { (load() + ephemeral).map { Entry(it.first, it.second) } }
 
     fun remove(id: Int) {
-        ephemeral.removeAll { it.first == id }
-        write(load().filterNot { it.first == id })
+        synchronized(lock) {
+            ephemeral.removeAll { it.first == id }
+            write(load().filterNot { it.first == id })
+        }
     }
 
-    fun pendingCount(): Int = load().size + ephemeral.size
+    fun pendingCount(): Int = synchronized(lock) { load().size + ephemeral.size }
 
     /** Finished sessions still waiting: what is kept on disk, unlike the re-sent snapshots. */
-    fun storedCount(): Int = load().size
+    fun storedCount(): Int = synchronized(lock) { load().size }
 
     fun clear() {
-        ephemeral.clear()
-        prefs.edit().remove(KEY_MESSAGES).apply()
+        synchronized(lock) {
+            ephemeral.clear()
+            prefs.edit().remove(KEY_MESSAGES).apply()
+        }
     }
 
     private fun nextId(synchronous: Boolean = false): Int {

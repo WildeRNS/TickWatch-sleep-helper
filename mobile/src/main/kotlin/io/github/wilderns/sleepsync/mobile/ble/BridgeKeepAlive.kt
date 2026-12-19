@@ -61,7 +61,7 @@ class KeepAliveReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != KEEP_ALIVE_ACTION) return
         Log.i(TAG, "Keep-alive: making sure the bridge service is running")
-        BleBridgeService.start(context)
+        BleBridgeService.keepAlive(context)
         BridgeKeepAlive.schedule(context)
     }
 }

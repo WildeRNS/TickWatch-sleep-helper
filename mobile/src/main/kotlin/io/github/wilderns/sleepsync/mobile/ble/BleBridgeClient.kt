@@ -2,6 +2,7 @@ package io.github.wilderns.sleepsync.mobile.ble
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCallback
@@ -15,7 +16,10 @@ import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Handler
@@ -75,12 +79,57 @@ class BleBridgeClient private constructor(context: Context) {
     private var writing = false
     /** Consecutive writes the stack refused without a single callback: a dead GATT binder looks like this. */
     private var writeRefusals = 0
+
+    /** Consecutive write callbacks that came back with an error status: the remote is gone. */
+    private var failedWrites = 0
     private var attempt = 0
 
     /** Connects that ended without the bridge service; the watch is rebuilding itself meanwhile. */
     private var missedServices = 0
 
     private val reassembler = BleFrames.Reassembler()
+
+    /**
+     * Turning Bluetooth off does not reliably deliver a GATT disconnect callback — the client just
+     * stops existing — so a link that is only retired in [gattCallback] stays non-null forever and
+     * [start] never retries. The adapter broadcast is the one signal that always arrives.
+     */
+    private val adapterReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)) {
+                BluetoothAdapter.STATE_OFF -> {
+                    Log.i(TAG, "Bluetooth went off, dropping the link")
+                    runCatching { scanner?.stopScan(scanCallback) }
+                    scanning = false
+                    val connection = gatt
+                    gatt = null
+                    subscribed = false
+                    linked.value = false
+                    sent.clear()
+                    transmit = null
+                    reassembler.reset()
+                    synchronized(writeLock) {
+                        writing = false
+                        writeRefusals = 0
+                        writeQueue.clear()
+                    }
+                    handler.removeCallbacksAndMessages(null)
+                    runCatching { connection?.close() }
+                }
+                BluetoothAdapter.STATE_ON -> {
+                    Log.i(TAG, "Bluetooth came back, reconnecting")
+                    attempt = 0
+                    missedServices = 0
+                    start()
+                }
+            }
+        }
+    }
+
+    init {
+        runCatching { appContext.registerReceiver(adapterReceiver, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED)) }
+            .onFailure { Log.w(TAG, "Cannot watch the Bluetooth adapter state", it) }
+    }
 
     fun setListener(listener: ((BridgeMessage) -> Unit)?) {
         this.listener = listener
@@ -123,8 +172,40 @@ class BleBridgeClient private constructor(context: Context) {
             .onSuccess {
                 scanning = true
                 Log.i(TAG, "Scanning for the watch bridge")
+                // A scan that goes silent never returns and never fails: on 19 Dec the one started
+                // at 07:04 stayed "scanning" all morning, so every later retry returned early and
+                // the phone sat in DND until the screen came on at 08:47. A bounded window keeps
+                // the retry loop (and its 15-minute alarm) actually trying.
+                handler.postDelayed({ endScanWindow() }, SCAN_WINDOW_MS)
             }
             .onFailure { Log.w(TAG, "Cannot start scanning", it); retryLater() }
+    }
+
+    /**
+     * One fresh attempt from the keep-alive alarm, which runs in Doze's temporary allowlist.
+     *
+     * With the screen off a scan that is already running returns nothing and never fails: the one
+     * started at 07:04 on 19 Dec stayed "scanning" while the watch advertised unheard until the
+     * screen came on at 08:47, and the alarm wake-ups in between all returned early on it. Every
+     * wake-up therefore replaces the scan instead of trusting the old one.
+     */
+    fun reconnect() {
+        if (gatt != null) return
+        if (scanning) {
+            runCatching { scanner?.stopScan(scanCallback) }
+            scanning = false
+        }
+        handler.removeCallbacksAndMessages(null)
+        attempt = 0
+        start()
+    }
+
+    private fun endScanWindow() {
+        if (!scanning || gatt != null) return
+        runCatching { scanner?.stopScan(scanCallback) }
+        scanning = false
+        Log.i(TAG, "The scan window ended without the watch, retrying")
+        retryLater()
     }
 
     fun stop() {
@@ -190,6 +271,7 @@ class BleBridgeClient private constructor(context: Context) {
         synchronized(writeLock) {
             writing = false
             writeRefusals = 0
+            failedWrites = 0
             writeQueue.clear()
         }
         subscribed = false
@@ -353,9 +435,25 @@ class BleBridgeClient private constructor(context: Context) {
                 writeRefusals = 0
                 // Without this the head of the queue was written forever: the callback advanced
                 // nothing, so the same frame went out again and again.
-                if (status == BluetoothGatt.GATT_SUCCESS) writeQueue.removeFirstOrNull()
+                if (status == BluetoothGatt.GATT_SUCCESS) {
+                    failedWrites = 0
+                    writeQueue.removeFirstOrNull()
+                } else {
+                    failedWrites += 1
+                }
             }
-            if (status != BluetoothGatt.GATT_SUCCESS) Log.w(TAG, "Write failed with status $status")
+            if (status != BluetoothGatt.GATT_SUCCESS) {
+                Log.w(TAG, "Write failed with status $status")
+                // The remote side can vanish without a disconnect callback: the watch app died at
+                // 09:52 on 19 Dec and the phone wrote into the void 268 times in a minute, never
+                // rescanning because its GATT still looked connected. After a few failures in a
+                // row the link is treated as dead and the scanner takes over.
+                if (failedWrites >= MAX_FAILED_WRITES) {
+                    Log.w(TAG, "The link failed $failedWrites writes in a row, dropping it")
+                    dropLink(connection)
+                    return
+                }
+            }
             transmit?.let { pumpWrites(connection, it) }
         }
 
@@ -404,6 +502,8 @@ class BleBridgeClient private constructor(context: Context) {
     companion object {
         private const val TAG = "BleBridge"
         private const val PREFS = "bridge_outbox"
+        /** How long one scan may go without a result before the retry loop starts another. */
+        private const val SCAN_WINDOW_MS = 30_000L
         private const val REQUEST_MTU = 517
         private const val RETRY_BASE_MS = 10_000L
         /** Connects without a service after which the phone backs off to a repair-friendly pace. */
@@ -414,6 +514,8 @@ class BleBridgeClient private constructor(context: Context) {
         private const val WRITE_RETRY_MS = 250L
         /** Refusals in a row (~1.5 s at [WRITE_RETRY_MS]) after which the GATT link counts as dead. */
         private const val MAX_WRITE_REFUSALS = 6
+        /** Write callbacks in a row that came back with an error before the link counts as dead. */
+        private const val MAX_FAILED_WRITES = 5
         private val CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
         @Volatile
