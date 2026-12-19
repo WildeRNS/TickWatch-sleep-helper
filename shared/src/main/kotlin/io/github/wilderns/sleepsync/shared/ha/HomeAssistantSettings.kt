@@ -38,11 +38,18 @@ data class HomeAssistantSettings(
     val booleanEntity: String = "input_boolean.watch_sleep",
     val sinceEntity: String = "input_datetime.watch_sleep_since",
     val minutesEntity: String = "input_number.watch_sleep_minutes",
-    /** The last finished night, written through the states API in either mode (see [NightReport]). */
-    val nightEntity: String = NightReport.NIGHT_ENTITY,
-    val fellAsleepEntity: String = NightReport.FELL_ASLEEP_ENTITY,
-    val wokeUpEntity: String = NightReport.WOKE_UP_ENTITY,
-    val totalEntity: String = NightReport.TOTAL_ENTITY,
+    /**
+     * The last finished night is written into helpers (see [NightReport]) so it survives a Home
+     * Assistant restart; the `sensor.*` ids below are the template sensors the phone reads back,
+     * and the last fallback when only the states-API copy exists (older setup).
+     */
+    val nightStartEntity: String = NightReport.START_HELPER,
+    val nightEndEntity: String = NightReport.END_HELPER,
+    val nightTotalEntity: String = NightReport.TOTAL_HELPER,
+    val nightEntity: String = "sensor.watch_sleep_night",
+    val fellAsleepEntity: String = "sensor.watch_sleep_fell_asleep",
+    val wokeUpEntity: String = "sensor.watch_sleep_woke_up",
+    val totalEntity: String = "sensor.watch_sleep_total",
 ) {
     val configured: Boolean get() = baseUrl.isNotBlank() && token.isNotBlank() && sleepEntity.isNotBlank()
 }
@@ -84,6 +91,9 @@ class HomeAssistantStore private constructor(context: Context) {
         booleanEntity = prefs.getString(KEY_BOOLEAN_ENTITY, null) ?: HomeAssistantSettings().booleanEntity,
         sinceEntity = prefs.getString(KEY_SINCE_ENTITY, null) ?: HomeAssistantSettings().sinceEntity,
         minutesEntity = prefs.getString(KEY_MINUTES_ENTITY, null) ?: HomeAssistantSettings().minutesEntity,
+        nightStartEntity = prefs.getString(KEY_NIGHT_START_ENTITY, null) ?: HomeAssistantSettings().nightStartEntity,
+        nightEndEntity = prefs.getString(KEY_NIGHT_END_ENTITY, null) ?: HomeAssistantSettings().nightEndEntity,
+        nightTotalEntity = prefs.getString(KEY_NIGHT_TOTAL_ENTITY, null) ?: HomeAssistantSettings().nightTotalEntity,
         nightEntity = prefs.getString(KEY_NIGHT_ENTITY, null) ?: HomeAssistantSettings().nightEntity,
         fellAsleepEntity = prefs.getString(KEY_FELL_ASLEEP_ENTITY, null) ?: HomeAssistantSettings().fellAsleepEntity,
         wokeUpEntity = prefs.getString(KEY_WOKE_UP_ENTITY, null) ?: HomeAssistantSettings().wokeUpEntity,
@@ -101,6 +111,9 @@ class HomeAssistantStore private constructor(context: Context) {
             .putString(KEY_BOOLEAN_ENTITY, settings.booleanEntity)
             .putString(KEY_SINCE_ENTITY, settings.sinceEntity)
             .putString(KEY_MINUTES_ENTITY, settings.minutesEntity)
+            .putString(KEY_NIGHT_START_ENTITY, settings.nightStartEntity)
+            .putString(KEY_NIGHT_END_ENTITY, settings.nightEndEntity)
+            .putString(KEY_NIGHT_TOTAL_ENTITY, settings.nightTotalEntity)
             .putString(KEY_NIGHT_ENTITY, settings.nightEntity)
             .putString(KEY_FELL_ASLEEP_ENTITY, settings.fellAsleepEntity)
             .putString(KEY_WOKE_UP_ENTITY, settings.wokeUpEntity)
@@ -157,6 +170,9 @@ class HomeAssistantStore private constructor(context: Context) {
         private const val KEY_PENDING = "pending"
         private const val KEY_RETRIES = "retries"
         private const val KEY_NIGHT_ENTITY = "night_entity"
+        private const val KEY_NIGHT_START_ENTITY = "night_start_entity"
+        private const val KEY_NIGHT_END_ENTITY = "night_end_entity"
+        private const val KEY_NIGHT_TOTAL_ENTITY = "night_total_entity"
         private const val KEY_FELL_ASLEEP_ENTITY = "fell_asleep_entity"
         private const val KEY_WOKE_UP_ENTITY = "woke_up_entity"
         private const val KEY_TOTAL_ENTITY = "total_entity"

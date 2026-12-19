@@ -110,8 +110,20 @@ class HomeAssistantClient(private val settings: HomeAssistantSettings) {
         }
     }
 
-    /** Reads the four per-night sensors; returns null when Home Assistant has neither of them. */
+    /**
+     * Reads the night back: the three helpers are the source of truth (they survive a Home
+     * Assistant restart). The `sensor.*` template sensors carry the same values; when the helpers
+     * hold nothing yet (an older setup that only wrote states), the sensors themselves are read.
+     */
     private fun readNight(): NightFields? {
+        val facts = NightReport.fromHelpers(
+            readState(settings.nightStartEntity)?.state,
+            readState(settings.nightEndEntity)?.state,
+            readState(settings.nightTotalEntity)?.state,
+        )
+        if (facts != null) {
+            return NightFields(facts.range, facts.fellAsleep, facts.wokeUp, facts.totalMinutes)
+        }
         val range = readState(settings.nightEntity)?.state?.takeIf { it.isNotBlank() && !it.equals("unknown", true) }
         val total = readState(settings.totalEntity)?.state?.toDoubleOrNull()?.toInt()
         if (range == null && total == null) return null
@@ -185,29 +197,49 @@ class HomeAssistantClient(private val settings: HomeAssistantSettings) {
     }
 
     /**
-     * Publish the last finished night: its span, when sleep started, when it ended and the total
-     * of detected sleep (see [NightReport]). Written through the states API in either mode, because
-     * these four sensors describe the night itself and need no helper to exist.
+     * Publish the last finished night (see [NightReport]): the moment sleep started and the moment
+     * it ended into two `input_datetime` helpers, the total detected sleep into an `input_number`.
+     * Registry helpers survive a Home Assistant restart; the template sensors that expose them are
+     * configured in Home Assistant itself.
      */
     suspend fun publishNight(session: SleepSession): Result = withContext(Dispatchers.IO) {
         try {
-            val failures = mutableListOf<String>()
-            for (sensor in NightReport.sensors(session)) {
-                val attributes = sensor.attributes.entries.joinToString(",") { (key, value) ->
-                    "\"${escape(key)}\":\"${escape(value)}\""
+            val values = NightReport.values(session)
+            // A service call for a missing helper still answers 200 with an empty change list.
+            for (entity in listOf(settings.nightStartEntity, settings.nightEndEntity, settings.nightTotalEntity)) {
+                if (readState(entity) == null) {
+                    return@withContext Result.Failure("$entity does not exist in Home Assistant")
                 }
-                val body = "{\"state\":\"${escape(sensor.state)}\",\"attributes\":{$attributes}}"
-                val posted = postJson("/api/states/${sensor.entityId}", body)
-                if (posted !is HttpResult.Ok) failures += "${sensor.entityId}: ${posted.describe()}"
             }
-            if (failures.isEmpty()) Result.Success else Result.Failure(failures.joinToString("; "))
+            val start = callService(
+                "input_datetime",
+                "set_datetime",
+                "\"entity_id\":\"${settings.nightStartEntity}\",\"datetime\":\"${values.startStamp}\"",
+            )
+            if (start !is HttpResult.Ok) return@withContext Result.Failure(start.describe())
+            val end = callService(
+                "input_datetime",
+                "set_datetime",
+                "\"entity_id\":\"${settings.nightEndEntity}\",\"datetime\":\"${values.endStamp}\"",
+            )
+            if (end !is HttpResult.Ok) return@withContext Result.Failure(end.describe())
+            val total = callService(
+                "input_number",
+                "set_value",
+                "\"entity_id\":\"${settings.nightTotalEntity}\",\"value\":${values.minutes}",
+            )
+            if (total !is HttpResult.Ok) return@withContext Result.Failure(total.describe())
+
+            val stored = readState(settings.nightTotalEntity)?.state?.toDoubleOrNull()?.toInt()
+            if (stored != values.minutes) {
+                Result.Failure("${settings.nightTotalEntity} reported $stored, expected ${values.minutes}")
+            } else {
+                Result.Success
+            }
         } catch (e: IOException) {
             Result.Failure(e.message ?: e.javaClass.simpleName)
         }
     }
-
-    /** Minimal JSON string escaping: our values are names and timestamps, nothing exotic. */
-    private fun escape(raw: String): String = raw.replace("\\", "\\\\").replace("\"", "\\\"")
 
     /** Write the state of one binary_sensor; no helpers, no Home Assistant configuration needed. */
     private fun publishState(asleep: Boolean, sinceUtcMs: Long?, minutes: Int): Result {

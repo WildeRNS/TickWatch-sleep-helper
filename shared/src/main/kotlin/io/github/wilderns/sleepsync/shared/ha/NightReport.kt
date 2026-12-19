@@ -8,73 +8,61 @@ import java.util.TimeZone
 import kotlin.math.roundToInt
 
 /**
- * The four per-night values the phone keeps in Home Assistant for the last finished night.
+ * The last finished night as three Home Assistant helpers, so the values survive a Home Assistant
+ * restart: `input_datetime` for the moment sleep started and the moment it ended, `input_number`
+ * for the total detected sleep in minutes. Template sensors in Home Assistant read the helpers and
+ * expose the four display values (`sensor.watch_sleep_night` and friends).
  *
  * The night is reported as a whole: [SleepSession.asleepStartUtcMs] is the first moment sleep was
  * detected and [SleepSession.asleepEndUtcMs] the last one, so the span runs from falling asleep to
  * finally waking up and a wake-up inside it does not split it. [SleepSession.asleepMs] is the total
- * detected sleep of the same night, so the amount of wakefulness inside the span is not counted as
- * sleep. All four are written through the states API, next to the live boolean/helpers, because the
- * phone owns both facts (the finished session is delivered to it over the BLE bridge).
+ * detected sleep of the same night. The phone owns the session (it arrives over the BLE bridge).
  */
 object NightReport {
 
-    const val NIGHT_ENTITY = "sensor.watch_sleep_night"
-    const val FELL_ASLEEP_ENTITY = "sensor.watch_sleep_fell_asleep"
-    const val WOKE_UP_ENTITY = "sensor.watch_sleep_woke_up"
-    const val TOTAL_ENTITY = "sensor.watch_sleep_total"
+    const val START_HELPER = "input_datetime.watch_sleep_night_start"
+    const val END_HELPER = "input_datetime.watch_sleep_night_end"
+    const val TOTAL_HELPER = "input_number.watch_sleep_night_total"
 
-    /** Entity id, its state and the attributes as Home Assistant receives them. */
-    data class Sensor(val entityId: String, val state: String, val attributes: Map<String, String>)
+    /** What the app writes into the helpers; `input_datetime` takes a local `yyyy-MM-dd HH:mm:ss`. */
+    data class Values(val startStamp: String, val endStamp: String, val minutes: Int)
+
+    /** The night as the phone shows it, built from the helper states read back from Home Assistant. */
+    data class Facts(val range: String?, val fellAsleep: String?, val wokeUp: String?, val totalMinutes: Int?)
+
+    private const val STAMP_PATTERN = "yyyy-MM-dd HH:mm:ss"
 
     /**
-     * Values for one night. [zone] only decides how the clock reads: Home Assistant stores the
-     * timestamps with their offset, so the phone and Home Assistant agree on the moment.
+     * Values for one night. [zone] only decides how the clock reads: the helpers hold local
+     * timestamps without an offset, the same way Home Assistant shows them.
      */
-    fun sensors(session: SleepSession, zone: TimeZone = TimeZone.getDefault()): List<Sensor> {
+    fun values(session: SleepSession, zone: TimeZone = TimeZone.getDefault()): Values {
         val startMs = session.asleepStartUtcMs ?: session.startUtcMs
         val endMs = session.asleepEndUtcMs ?: session.endUtcMs
         val minutes = (session.asleepMs / 60_000.0).roundToInt()
+        val stamp = SimpleDateFormat(STAMP_PATTERN, Locale.US).apply { timeZone = zone }
+        return Values(
+            startStamp = stamp.format(Date(startMs)),
+            endStamp = stamp.format(Date(endMs)),
+            minutes = minutes,
+        )
+    }
+
+    /**
+     * Reads the three helper states (`2026-12-18 22:00:37`, `2026-12-19 07:06:37`, `545.0`) into
+     * the display values. Returns null when none of them holds a real value yet.
+     */
+    fun fromHelpers(startRaw: String?, endRaw: String?, totalRaw: String?, zone: TimeZone = TimeZone.getDefault()): Facts? {
+        val start = parseStamp(startRaw, zone)
+        val end = parseStamp(endRaw, zone)
+        val total = totalRaw?.toDoubleOrNull()?.toInt()
+        if (start == null && end == null && total == null) return null
         val clock = SimpleDateFormat("HH:mm", Locale.US).apply { timeZone = zone }
-        val iso = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.US).apply { timeZone = zone }
-        val startIso = iso.format(Date(startMs))
-        val endIso = iso.format(Date(endMs))
-        return listOf(
-            Sensor(
-                NIGHT_ENTITY,
-                "${clock.format(Date(startMs))} – ${clock.format(Date(endMs))}",
-                linkedMapOf(
-                    "friendly_name" to "Watch sleep night",
-                    "start" to startIso,
-                    "end" to endIso,
-                    "source" to SOURCE,
-                ),
-            ),
-            Sensor(
-                FELL_ASLEEP_ENTITY,
-                startIso,
-                linkedMapOf(
-                    "friendly_name" to "Watch sleep fell asleep",
-                    "device_class" to "timestamp",
-                ),
-            ),
-            Sensor(
-                WOKE_UP_ENTITY,
-                endIso,
-                linkedMapOf(
-                    "friendly_name" to "Watch sleep woke up",
-                    "device_class" to "timestamp",
-                ),
-            ),
-            Sensor(
-                TOTAL_ENTITY,
-                minutes.toString(),
-                linkedMapOf(
-                    "friendly_name" to "Watch sleep total",
-                    "unit_of_measurement" to "min",
-                    "device_class" to "duration",
-                ),
-            ),
+        return Facts(
+            range = if (start != null && end != null) "${clock.format(start)} – ${clock.format(end)}" else null,
+            fellAsleep = start?.let { clock.format(it) },
+            wokeUp = end?.let { clock.format(it) },
+            totalMinutes = total,
         )
     }
 
@@ -82,5 +70,10 @@ object NightReport {
     fun signature(session: SleepSession): String =
         "${session.sessionId}:${session.asleepStartUtcMs ?: 0L}:${session.asleepEndUtcMs ?: 0L}:${session.asleepMs}"
 
-    private const val SOURCE = "TicWatch sleep helper"
+    private fun parseStamp(raw: String?, zone: TimeZone): Date? {
+        if (raw.isNullOrBlank() || raw.equals("unknown", true) || raw.equals("unavailable", true)) return null
+        return runCatching {
+            SimpleDateFormat(STAMP_PATTERN, Locale.US).apply { timeZone = zone }.parse(raw)
+        }.getOrNull()
+    }
 }
