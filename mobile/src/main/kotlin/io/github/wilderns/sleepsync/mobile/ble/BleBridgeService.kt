@@ -14,6 +14,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
+import android.widget.RemoteViews
 import io.github.wilderns.sleepsync.mobile.MainActivity
 import io.github.wilderns.sleepsync.mobile.R
 import io.github.wilderns.sleepsync.mobile.data.BridgeUiPrefs
@@ -340,22 +341,31 @@ class BleBridgeService : Service() {
                 NotificationChannel(CHANNEL_ID, getString(R.string.bridge_channel), NotificationManager.IMPORTANCE_MIN),
             )
         }
+        // The title used to be a constant "Connected to the watch", so a dead link read as a live
+        // one under a text that said "No link". The title now says what the link is doing.
+        val title = getString(if (input.linked) R.string.bridge_title else R.string.bridge_title_no_link)
+        val status = statusText(input)
         val builder = Notification.Builder(this, CHANNEL_ID)
-            // The title used to be a constant "Connected to the watch", so a dead link read as a live
-            // one under a text that said "No link". The title now says what the link is doing.
-            .setContentTitle(
-                getString(
-                    if (input.linked) R.string.bridge_title else R.string.bridge_title_no_link,
-                ),
+            .setContentTitle(title)
+            .setContentText(status)
+            .setStyle(Notification.DecoratedCustomViewStyle())
+            // The system template wraps the three-part status row at its 14 sp; a RelativeSizeSpan on
+            // the content text is ignored there (checked on Android 15), so the content area is ours
+            // and the line is drawn at the smaller size from notification_status.xml.
+            .setCustomContentView(
+                RemoteViews(packageName, R.layout.notification_status).apply {
+                    setTextViewText(R.id.notif_title, title)
+                    setTextViewText(R.id.notif_status, status)
+                },
             )
-            .setContentText(statusText(input))
-            // The icon carries the one thing that changes on its own: a watch on the charger reads as
-            // a battery with a bolt instead of the generic Bluetooth glyph.
+            // A watch glyph says which app the ongoing notification belongs to; the one thing that
+            // changes on its own is replaced only while the watch sits on the charger: a battery
+            // with a bolt, which is the state the glyph itself is reporting.
             .setSmallIcon(
                 if (input.linked && input.live?.charging == true) {
                     R.drawable.ic_battery_charging
                 } else {
-                    android.R.drawable.stat_sys_data_bluetooth
+                    R.drawable.ic_watch_notification
                 },
             )
             .setContentIntent(openAppIntent())

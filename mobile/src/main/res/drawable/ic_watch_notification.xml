@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Notification small icon: a wristwatch, so the ongoing notification reads as coming from the
+    watch app rather than from a generic Bluetooth link. Monochrome alpha only (notification small
+    icons keep just alpha), so the case is a ring with a solid dial right inside it.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- straps, behind the case -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M8.6,1.6 H15.4 A0.9,0.9 0 0 1 16.3,2.5 V5.8 H7.7 V2.5 A0.9,0.9 0 0 1 8.6,1.6 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M7.7,18.2 H16.3 V21.5 A0.9,0.9 0 0 1 15.4,22.4 H8.6 A0.9,0.9 0 0 1 7.7,21.5 Z" />
+    <!-- crown on the right -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M18.4,10.6 H19.4 A0.8,0.8 0 0 1 20.2,11.4 V12.6 A0.8,0.8 0 0 1 19.4,13.4 H18.4 Z" />
+    <!-- case ring: outer 6.6, inner 4.8 -->
+    <path
+        android:fillType="evenOdd"
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,5.4 A6.6,6.6 0 0 1 12,18.6 A6.6,6.6 0 0 1 12,5.4 Z M12,7.2 A4.8,4.8 0 0 1 12,16.8 A4.8,4.8 0 0 1 12,7.2 Z" />
+    <!-- hands: twelve and three -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M11.2,8.0 H12.8 V12.8 H11.2 Z M11.2,11.2 H15.2 V12.8 H11.2 Z" />
+</vector>

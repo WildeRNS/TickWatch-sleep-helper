@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-    Status-bar icon while the watch sits on the charger: a full horizontal battery with the cap on
-    the right and the bolt cut out of the filled body (evenOdd), the shape Android itself uses for
-    "charging". A notification small icon keeps only alpha, so the lightning has to be an opening in
-    a solid body: an outline with a thin bolt read as a grey smudge at 16 dp.
+    Status-bar icon while the watch sits on the charger: an outlined battery with the cap on the
+    right and a solid bolt inside. The previous take cut the bolt out of a filled body (evenOdd),
+    but the opening spanned almost the whole body, so at status-bar size the shape read as just a
+    lightning bolt. A notification small icon keeps only alpha, so the outline itself is thick
+    (2.0 of 24 units) to stay readable.
 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
@@ -13,8 +14,11 @@
     <path
         android:fillType="evenOdd"
         android:fillColor="#FFFFFFFF"
-        android:pathData="M3.6,6.2 H17.9 A1.8,1.8 0 0 1 19.7,8.0 V16.0 A1.8,1.8 0 0 1 17.9,17.8 H3.6 A1.8,1.8 0 0 1 1.8,16.0 V8.0 A1.8,1.8 0 0 1 3.6,6.2 Z M13.9,6.9 L8.8,12.6 H11.6 L10.3,17.1 L15.6,11.1 H12.8 Z" />
+        android:pathData="M4.0,6.2 H17.4 A2.2,2.2 0 0 1 19.6,8.4 V15.6 A2.2,2.2 0 0 1 17.4,17.8 H4.0 A2.2,2.2 0 0 1 1.8,15.6 V8.4 A2.2,2.2 0 0 1 4.0,6.2 Z M4.4,8.0 H17.0 A0.6,0.6 0 0 1 17.6,8.6 V15.4 A0.6,0.6 0 0 1 17.0,16.0 H4.4 A0.6,0.6 0 0 1 3.8,15.4 V8.6 A0.6,0.6 0 0 1 4.4,8.0 Z" />
     <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M20.7,9.7 H21.8 A0.9,0.9 0 0 1 22.7,10.6 V13.4 A0.9,0.9 0 0 1 21.8,14.3 H20.7 Z" />
+        android:pathData="M20.4,9.8 H21.6 A0.9,0.9 0 0 1 22.5,10.7 V13.3 A0.9,0.9 0 0 1 21.6,14.2 H20.4 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12.6,8.7 L8.7,12.8 H11.0 L10.2,15.4 L14.0,11.2 H11.7 Z" />
 </vector>
