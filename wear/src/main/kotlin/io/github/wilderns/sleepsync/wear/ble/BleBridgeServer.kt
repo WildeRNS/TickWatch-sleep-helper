@@ -60,6 +60,10 @@ class BleBridgeServer private constructor(context: Context) {
     @Volatile
     private var advertising = false
 
+    /** When advertising was last (re)started: the watchdog re-issues an advertisement gone stale. */
+    @Volatile
+    private var advertiseCalledAtMs = 0L
+
     /** Set from `onServiceAdded`: a server that never registered the service must be rebuilt. */
     @Volatile
     private var serviceAdded = false
@@ -100,6 +104,9 @@ class BleBridgeServer private constructor(context: Context) {
                 android.bluetooth.BluetoothAdapter.STATE_OFF -> {
                     Log.w(TAG, "Bluetooth went off, the bridge is down until it returns")
                     stop()
+                    // Keep the loop alive: if the STATE_ON broadcast never arrives (a busy stack
+                    // can miss it), the watchdog still brings the bridge back on its own.
+                    keepWatchdogTicking()
                 }
             }
         }
@@ -130,7 +137,16 @@ class BleBridgeServer private constructor(context: Context) {
 
     /** Opens the GATT server and starts advertising; safe to call more than once. */
     fun start() {
-        if (gattServer != null) return
+        // Scheduled first, unconditionally: an early return below (Bluetooth still off, a missing
+        // permission, a failed open) used to leave no watchdog behind at all, so after one restart
+        // the bridge could stay silent for good — nothing advertising, nothing left to retry it.
+        keepWatchdogTicking()
+        if (gattServer != null) {
+            // Called to make sure the bridge is up while the server exists: the advertisement may
+            // have been lost without any callback saying so.
+            startAdvertising()
+            return
+        }
         if (!permitted(Manifest.permission.BLUETOOTH_CONNECT) || !permitted(Manifest.permission.BLUETOOTH_ADVERTISE)) {
             Log.w(TAG, "Bluetooth permissions missing, the bridge stays down")
             return
@@ -183,9 +199,14 @@ class BleBridgeServer private constructor(context: Context) {
         }.onFailure { Log.w(TAG, "Cannot open the GATT server", it) }
 
         registerStateReceiver()
+        if (gattServer == null) {
+            // Advertising without a server only invites connects that cannot be served; the
+            // watchdog (already ticking) rebuilds the server within a minute.
+            Log.w(TAG, "The GATT server is not up yet, the watchdog will retry")
+            return
+        }
         advertiser = adapter.bluetoothLeAdvertiser
         startAdvertising()
-        watchdogHandler.postDelayed(watchdog, WATCHDOG_MS)
         Log.i(TAG, "Bridge started, ${outbox.pendingCount()} message(s) waiting")
     }
 
@@ -273,6 +294,7 @@ class BleBridgeServer private constructor(context: Context) {
     fun stop() {
         watchdogHandler.removeCallbacks(watchdog)
         advertising = false
+        advertiseCalledAtMs = 0L
         serviceAdded = false
         subscribed = false
         failedLinkups = 0
@@ -328,58 +350,88 @@ class BleBridgeServer private constructor(context: Context) {
      * exists only in memory is forgotten.
      */
     private val watchdog = object : Runnable {
-        @SuppressLint("MissingPermission")
         override fun run() {
-            runCatching {
-                val manager = appContext.getSystemService(BluetoothManager::class.java)
-                val connected = manager?.getConnectedDevices(BluetoothProfile.GATT_SERVER).orEmpty()
-                val live = connected.any { it.address == central?.address }
-                // A server that never finished registering its service cannot serve anyone: rebuild
-                // it rather than keep answering connects with an empty table.
-                if (gattServer != null && !serviceAdded &&
-                    SystemClock.elapsedRealtime() - openedAtMs > SERVICE_ADD_TIMEOUT_MS
-                ) {
-                    restart("the bridge service never registered")
-                    return@runCatching
-                }
-                // A peripheral that nobody can subscribe to is dead even if it advertises happily:
-                // Android never reports a connect that is dropped at the controller level, so the
-                // passage of time without a subscription is the only signal available. The window
-                // doubles after every empty rebuild, so a phone that is simply out of range costs one
-                // rebuild every thirty minutes, not one every two.
-                val idleFor = SystemClock.elapsedRealtime() - maxOf(openedAtMs, lastLinkupMs)
-                if (central == null && !subscribed && idleFor > livenessMs) {
-                    livenessMs = (livenessMs * 2).coerceAtMost(MAX_LIVENESS_MS)
-                    restart("no phone subscribed for ${idleFor / 1000}s")
-                    return@runCatching
-                }
-                if (central == null && connected.isNotEmpty()) {
-                    // The phone is connected but the connect callback never arrived (a GATT connect
-                    // aborted with 133/147 leaves this side without a callback while the phone stays
-                    // subscribed). Without this the status line and a finished night sit in the queue
-                    // behind a link that is only missing from memory.
-                    central = connected.first()
-                    sent.clear()
-                    reassembler.reset()
-                    Log.i(TAG, "Adopted the connected phone without a connect callback")
-                    onPeerConnected?.invoke()
-                    flush()
-                } else if (central != null && !live) {
-                    Log.w(TAG, "The phone is gone without a disconnect callback, advertising again")
-                    central = null
-                    sent.clear()
-                    reassembler.reset()
-                }
-                if (subscribed && central != null) {
-                    // Anything still unacknowledged is retried on every tick: a burst the phone never
-                    // reassembled must not wait for a link drop to be sent again.
-                    sent.clear()
-                    flush()
-                }
-                startAdvertising()
-            }.onFailure { Log.w(TAG, "Bridge watchdog failed", it) }
-            watchdogHandler.postDelayed(this, WATCHDOG_MS)
+            runCatching { tick() }.onFailure { Log.w(TAG, "Bridge watchdog failed", it) }
+            keepWatchdogTicking()
         }
+    }
+
+    /**
+     * The only place that schedules the watchdog; calling it twice is harmless.
+     *
+     * Every path that ends without a working bridge has to leave this loop running, otherwise the
+     * peripheral sits silent with nobody left to bring it back.
+     */
+    private fun keepWatchdogTicking() {
+        watchdogHandler.removeCallbacks(watchdog)
+        watchdogHandler.postDelayed(watchdog, WATCHDOG_MS)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun tick() {
+        val manager = appContext.getSystemService(BluetoothManager::class.java)
+        if (gattServer == null) {
+            // A start that returned early (Bluetooth off, a permission, a failed open) no longer
+            // silences the bridge for good: the loop outlives it and reopens the server here.
+            if (manager?.adapter?.isEnabled != true) return
+            Log.w(TAG, "The bridge server is down, rebuilding")
+            start()
+            return
+        }
+        val connected = manager?.getConnectedDevices(BluetoothProfile.GATT_SERVER).orEmpty()
+        val live = connected.any { it.address == central?.address }
+        // A server that never finished registering its service cannot serve anyone: rebuild
+        // it rather than keep answering connects with an empty table.
+        if (!serviceAdded && SystemClock.elapsedRealtime() - openedAtMs > SERVICE_ADD_TIMEOUT_MS) {
+            restart("the bridge service never registered")
+            return
+        }
+        // A peripheral that nobody can subscribe to is dead even if it advertises happily:
+        // Android never reports a connect that is dropped at the controller level, so the
+        // passage of time without a subscription is the only signal available. The window
+        // doubles after every empty rebuild, so a phone that is simply out of range costs one
+        // rebuild every thirty minutes, not one every two.
+        val idleFor = SystemClock.elapsedRealtime() - maxOf(openedAtMs, lastLinkupMs)
+        if (central == null && !subscribed && idleFor > livenessMs) {
+            livenessMs = (livenessMs * 2).coerceAtMost(MAX_LIVENESS_MS)
+            restart("no phone subscribed for ${idleFor / 1000}s")
+            return
+        }
+        if (central == null && connected.isNotEmpty()) {
+            // The phone is connected but the connect callback never arrived (a GATT connect
+            // aborted with 133/147 leaves this side without a callback while the phone stays
+            // subscribed). Without this the status line and a finished night sit in the queue
+            // behind a link that is only missing from memory.
+            central = connected.first()
+            sent.clear()
+            reassembler.reset()
+            Log.i(TAG, "Adopted the connected phone without a connect callback")
+            onPeerConnected?.invoke()
+            flush()
+        } else if (central != null && !live) {
+            Log.w(TAG, "The phone is gone without a disconnect callback, advertising again")
+            central = null
+            sent.clear()
+            reassembler.reset()
+        }
+        if (subscribed && central != null) {
+            // Anything still unacknowledged is retried on every tick: a burst the phone never
+            // reassembled must not wait for a link drop to be sent again.
+            sent.clear()
+            flush()
+        }
+        // Nothing is connected: make sure the radio is actually advertising. Android has no
+        // "am I advertising" query, and a stack hiccup can leave the callback believing it is up
+        // while nothing goes on air (the watch then sat silent from 09:20 to 09:31 on 19 Dec), so
+        // the advertisement is re-issued every [ADVERTISE_REFRESH_MS] until a phone shows up.
+        if (central == null && advertising &&
+            SystemClock.elapsedRealtime() - advertiseCalledAtMs > ADVERTISE_REFRESH_MS
+        ) {
+            Log.i(TAG, "Refreshing the advertising: no phone for ${(SystemClock.elapsedRealtime() - advertiseCalledAtMs) / 1000}s")
+            runCatching { advertiser?.stopAdvertising(advertiseCallback) }
+            advertising = false
+        }
+        startAdvertising()
     }
 
     private val watchdogHandler = Handler(Looper.getMainLooper())
@@ -388,6 +440,7 @@ class BleBridgeServer private constructor(context: Context) {
     @SuppressLint("MissingPermission")
     private fun startAdvertising() {
         if (central != null || advertising) return
+        advertiseCalledAtMs = SystemClock.elapsedRealtime()
         runCatching {
             advertiser?.startAdvertising(
                 AdvertiseSettings.Builder()
@@ -576,6 +629,9 @@ class BleBridgeServer private constructor(context: Context) {
 
         /** Ceiling for that window, so a watch far from its phone is not rebuilt for ever. */
         private const val MAX_LIVENESS_MS = 30 * 60_000L
+
+        /** With no phone around, advertising is re-issued this often in case the stack lost it. */
+        private const val ADVERTISE_REFRESH_MS = 5 * 60_000L
         const val PREFS = "bridge_outbox"
         val CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
