@@ -207,6 +207,23 @@ template:
           asleep_minutes: "{{ states('input_number.watch_sleep_minutes') | int(0) }}"
 ```
 
+Apart from the live state the phone writes the last finished night into Home Assistant — four
+`sensor.*` states through `POST /api/states` (in either mode, no helpers needed):
+
+| Entity | State | What it is |
+| --- | --- | --- |
+| `sensor.watch_sleep_night` | `22:00 – 07:06` | the whole night as one span: from falling asleep to finally waking up, not split by wake-ups (attributes `start`/`end`) |
+| `sensor.watch_sleep_fell_asleep` | `2026-12-18T22:00:37+02:00` | when sleep started (first moment detected) |
+| `sensor.watch_sleep_woke_up` | `2026-12-19T07:06:37+02:00` | when the wearer finally got up (last moment sleep was detected) |
+| `sensor.watch_sleep_total` | `545` (`min`, `duration`) | total detected sleep of that night |
+
+The phone does the accounting: the watch hands it the session with `asleepStartUtcMs`/`asleepEndUtcMs`/
+`asleepMs` over BLE right after the night ends, and the write happens when the session arrives, on app
+start and when the settings are saved. Like `State` mode these four sensors live in Home Assistant's
+memory: a restart drops them until the next publish (the app rewrites them on start), and a failed
+write is retried on the next live change. The phone's "Last night (from Home Assistant)" card reads
+exactly these four.
+
 Settings live on the watch (and on the phone, same card): address, a long-lived access token of an
 admin user, the entity ids and the mode switch. The token is kept in private preferences, masked in the
 UI and never logged. `Check connection` calls `GET /api/`, which separates a wrong token from a network

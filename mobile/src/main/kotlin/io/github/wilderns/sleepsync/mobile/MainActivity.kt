@@ -275,19 +275,73 @@ private fun LastNightCard(
                 text = stringResource(R.string.last_night_title),
                 style = MaterialTheme.typography.titleMedium,
             )
-            val text = when {
-                !loaded -> "…"
-                night == null -> stringResource(R.string.last_night_none)
-                night.minutes > 0 -> stringResource(
-                    R.string.last_night_value,
-                    night.since ?: stringResource(R.string.last_night_unknown_time),
-                    night.minutes,
+            when {
+                !loaded -> Text(text = "…", style = MaterialTheme.typography.bodyMedium)
+                night == null -> Text(
+                    text = stringResource(R.string.last_night_none),
+                    style = MaterialTheme.typography.bodyMedium,
                 )
-                else -> stringResource(R.string.last_night_awake)
+                else -> {
+                    // The night is reported as a whole by the four sensors; the live boolean only
+                    // says whether the wearer is asleep right now.
+                    if (night.asleep) {
+                        Text(
+                            text = stringResource(
+                                R.string.last_night_sleeping_now,
+                                formatSince(night.since) ?: stringResource(R.string.last_night_unknown_time),
+                            ),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                    val range = night.nightRange
+                    val total = night.totalMinutes
+                    if (range != null || total != null) {
+                        if (range != null) {
+                            Text(
+                                text = stringResource(R.string.last_night_range, range),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        night.fellAsleep?.let {
+                            Text(
+                                text = stringResource(R.string.last_night_fell_asleep, it),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
+                        night.wokeUp?.let {
+                            Text(
+                                text = stringResource(R.string.last_night_woke_up, it),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
+                        if (total != null) {
+                            Text(
+                                text = stringResource(R.string.last_night_total, formatDuration(total * 60_000L)),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
+                    } else if (!night.asleep) {
+                        Text(
+                            text = stringResource(R.string.last_night_none),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                }
             }
-            Text(text = text, style = MaterialTheme.typography.bodyMedium)
         }
     }
+}
+
+/** `since` comes as `2026-12-18 22:00:37` (helper) or ISO with an offset (state attribute). */
+private fun formatSince(raw: String?): String? {
+    if (raw.isNullOrBlank()) return null
+    val patterns = listOf("yyyy-MM-dd'T'HH:mm:ssXXX", "yyyy-MM-dd HH:mm:ss")
+    for (pattern in patterns) {
+        val parsed = runCatching { SimpleDateFormat(pattern, Locale.US).parse(raw) }.getOrNull()
+        if (parsed != null) return SimpleDateFormat("HH:mm", Locale.getDefault()).format(parsed)
+    }
+    return null
 }
 
 /**

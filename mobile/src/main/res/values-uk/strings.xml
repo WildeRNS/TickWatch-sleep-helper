@@ -73,8 +73,11 @@
     <string name="cd_delete_record">Видалити запис</string>
     <string name="bridge_text">Сон, DND і беззвучний режим ідуть через Bluetooth</string>
     <string name="last_night_title">Остання ніч (з Home Assistant)</string>
-    <string name="last_night_value">Сон з %1$s, %2$d хв</string>
-    <string name="last_night_awake">Зараз не спить</string>
+    <string name="last_night_sleeping_now">Спить зараз, з %1$s</string>
+    <string name="last_night_range">Сон за ніч: %1$s</string>
+    <string name="last_night_fell_asleep">Заснув: %1$s</string>
+    <string name="last_night_woke_up">Прокинувся: %1$s</string>
+    <string name="last_night_total">Час сну: %1$s</string>
     <string name="last_night_none">У Home Assistant ще немає даних про сон</string>
     <string name="last_night_unknown_time">час невідомий</string>
     <string name="ha_enabled">Публікувати стан сну</string>

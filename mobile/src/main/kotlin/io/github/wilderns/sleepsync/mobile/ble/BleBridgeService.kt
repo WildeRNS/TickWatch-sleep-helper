@@ -196,6 +196,7 @@ class BleBridgeService : Service() {
                     Log.w(TAG, "Cannot decode a session from the watch")
                 } else {
                     SleepRepository.get(this).upsert(session)
+                    HomeAssistantPublisher.get(this).onSession(session)
                     Log.i(TAG, "Stored the night ${session.sessionId}")
                 }
             }

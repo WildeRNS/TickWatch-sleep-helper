@@ -73,8 +73,11 @@
     <string name="cd_delete_record">Delete record</string>
     <string name="bridge_text">Sleep data, DND and silent mode travel over Bluetooth</string>
     <string name="last_night_title">Last night (from Home Assistant)</string>
-    <string name="last_night_value">Asleep since %1$s, %2$d min</string>
-    <string name="last_night_awake">Not asleep right now</string>
+    <string name="last_night_sleeping_now">Asleep now, since %1$s</string>
+    <string name="last_night_range">Sleep for the night: %1$s</string>
+    <string name="last_night_fell_asleep">Fell asleep: %1$s</string>
+    <string name="last_night_woke_up">Woke up: %1$s</string>
+    <string name="last_night_total">Time asleep: %1$s</string>
     <string name="last_night_none">No sleep data in Home Assistant yet</string>
     <string name="last_night_unknown_time">unknown time</string>
     <string name="ha_enabled">Publish sleep state</string>

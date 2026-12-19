@@ -38,6 +38,11 @@ data class HomeAssistantSettings(
     val booleanEntity: String = "input_boolean.watch_sleep",
     val sinceEntity: String = "input_datetime.watch_sleep_since",
     val minutesEntity: String = "input_number.watch_sleep_minutes",
+    /** The last finished night, written through the states API in either mode (see [NightReport]). */
+    val nightEntity: String = NightReport.NIGHT_ENTITY,
+    val fellAsleepEntity: String = NightReport.FELL_ASLEEP_ENTITY,
+    val wokeUpEntity: String = NightReport.WOKE_UP_ENTITY,
+    val totalEntity: String = NightReport.TOTAL_ENTITY,
 ) {
     val configured: Boolean get() = baseUrl.isNotBlank() && token.isNotBlank() && sleepEntity.isNotBlank()
 }
@@ -79,6 +84,10 @@ class HomeAssistantStore private constructor(context: Context) {
         booleanEntity = prefs.getString(KEY_BOOLEAN_ENTITY, null) ?: HomeAssistantSettings().booleanEntity,
         sinceEntity = prefs.getString(KEY_SINCE_ENTITY, null) ?: HomeAssistantSettings().sinceEntity,
         minutesEntity = prefs.getString(KEY_MINUTES_ENTITY, null) ?: HomeAssistantSettings().minutesEntity,
+        nightEntity = prefs.getString(KEY_NIGHT_ENTITY, null) ?: HomeAssistantSettings().nightEntity,
+        fellAsleepEntity = prefs.getString(KEY_FELL_ASLEEP_ENTITY, null) ?: HomeAssistantSettings().fellAsleepEntity,
+        wokeUpEntity = prefs.getString(KEY_WOKE_UP_ENTITY, null) ?: HomeAssistantSettings().wokeUpEntity,
+        totalEntity = prefs.getString(KEY_TOTAL_ENTITY, null) ?: HomeAssistantSettings().totalEntity,
     )
 
     fun save(settings: HomeAssistantSettings) {
@@ -92,6 +101,10 @@ class HomeAssistantStore private constructor(context: Context) {
             .putString(KEY_BOOLEAN_ENTITY, settings.booleanEntity)
             .putString(KEY_SINCE_ENTITY, settings.sinceEntity)
             .putString(KEY_MINUTES_ENTITY, settings.minutesEntity)
+            .putString(KEY_NIGHT_ENTITY, settings.nightEntity)
+            .putString(KEY_FELL_ASLEEP_ENTITY, settings.fellAsleepEntity)
+            .putString(KEY_WOKE_UP_ENTITY, settings.wokeUpEntity)
+            .putString(KEY_TOTAL_ENTITY, settings.totalEntity)
             .apply()
     }
 
@@ -107,6 +120,20 @@ class HomeAssistantStore private constructor(context: Context) {
 
     fun setRetryCount(count: Int) {
         prefs.edit().putInt(KEY_RETRIES, count).apply()
+    }
+
+    /** Session id whose night did not reach Home Assistant yet; retried on the next publish. */
+    fun pendingNight(): String? = prefs.getString(KEY_PENDING_NIGHT, null)
+
+    fun setPendingNight(sessionId: String?) {
+        prefs.edit().putString(KEY_PENDING_NIGHT, sessionId).apply()
+    }
+
+    /** Identity of the night last written, so an unchanged night is not posted again on every wake. */
+    fun nightSignature(): String? = prefs.getString(KEY_NIGHT_SIGNATURE, null)
+
+    fun setNightSignature(signature: String?) {
+        prefs.edit().putString(KEY_NIGHT_SIGNATURE, signature).apply()
     }
 
     companion object {
@@ -129,5 +156,11 @@ class HomeAssistantStore private constructor(context: Context) {
         private const val KEY_MINUTES_ENTITY = "minutes_entity"
         private const val KEY_PENDING = "pending"
         private const val KEY_RETRIES = "retries"
+        private const val KEY_NIGHT_ENTITY = "night_entity"
+        private const val KEY_FELL_ASLEEP_ENTITY = "fell_asleep_entity"
+        private const val KEY_WOKE_UP_ENTITY = "woke_up_entity"
+        private const val KEY_TOTAL_ENTITY = "total_entity"
+        private const val KEY_PENDING_NIGHT = "pending_night"
+        private const val KEY_NIGHT_SIGNATURE = "night_signature"
     }
 }

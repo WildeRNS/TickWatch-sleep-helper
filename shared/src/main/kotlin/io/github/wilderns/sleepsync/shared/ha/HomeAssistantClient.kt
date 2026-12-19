@@ -1,6 +1,7 @@
 package io.github.wilderns.sleepsync.shared.ha
 
 import android.util.Log
+import io.github.wilderns.sleepsync.shared.SleepSession
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -21,6 +22,9 @@ import java.util.Locale
  * states API (no Home Assistant configuration, state plus attributes, recreated on every publish) or
  * three helper writes (`input_boolean`, `input_datetime`, `input_number`) that need those helpers to
  * exist but survive a Home Assistant restart and can be read by a template sensor.
+ *
+ * Next to that live state the phone writes the last finished night itself — span, fell asleep,
+ * woke up and total sleep — as four `sensor.*` states, see [NightReport].
  */
 class HomeAssistantClient(private val settings: HomeAssistantSettings) {
 
@@ -34,6 +38,22 @@ class HomeAssistantClient(private val settings: HomeAssistantSettings) {
         val asleep: Boolean,
         val since: String?,
         val minutes: Int,
+        /** Whole-night span as `22:00 – 07:06` (see [NightReport.NIGHT_ENTITY]). */
+        val nightRange: String? = null,
+        /** Local clock of the first moment sleep was detected. */
+        val fellAsleep: String? = null,
+        /** Local clock of the last moment sleep was still detected. */
+        val wokeUp: String? = null,
+        /** Total detected sleep of that night, in minutes. */
+        val totalMinutes: Int? = null,
+    )
+
+    /** The four per-night sensors, as read back from Home Assistant. */
+    private data class NightFields(
+        val range: String?,
+        val fellAsleep: String?,
+        val wokeUp: String?,
+        val totalMinutes: Int?,
     )
 
     /**
@@ -45,7 +65,7 @@ class HomeAssistantClient(private val settings: HomeAssistantSettings) {
      */
     suspend fun lastNight(): LastNight? = withContext(Dispatchers.IO) {
         try {
-            when (settings.mode) {
+            val live = when (settings.mode) {
                 PublishMode.HELPERS -> {
                     val asleep = entityState(settings.booleanEntity) == "on"
                     val since = readState(settings.sinceEntity)?.state
@@ -54,18 +74,62 @@ class HomeAssistantClient(private val settings: HomeAssistantSettings) {
                 }
 
                 PublishMode.STATE -> {
-                    val state = readState(settings.sleepEntity) ?: return@withContext null
-                    LastNight(
-                        asleep = state.state == "on",
-                        since = state.attributes["asleep_since"],
-                        minutes = state.attributes["asleep_minutes"]?.toDoubleOrNull()?.toInt() ?: 0,
-                    )
+                    val state = readState(settings.sleepEntity)
+                    state?.let {
+                        LastNight(
+                            asleep = it.state == "on",
+                            since = it.attributes["asleep_since"],
+                            minutes = it.attributes["asleep_minutes"]?.toDoubleOrNull()?.toInt() ?: 0,
+                        )
+                    }
                 }
+            }
+            val night = readNight()
+            when {
+                live != null -> live.copy(
+                    nightRange = night?.range,
+                    fellAsleep = night?.fellAsleep,
+                    wokeUp = night?.wokeUp,
+                    totalMinutes = night?.totalMinutes,
+                )
+                // The live boolean may be gone (Home Assistant restarted), the night sensors may not.
+                night != null -> LastNight(
+                    asleep = false,
+                    since = null,
+                    minutes = 0,
+                    nightRange = night.range,
+                    fellAsleep = night.fellAsleep,
+                    wokeUp = night.wokeUp,
+                    totalMinutes = night.totalMinutes,
+                )
+                else -> null
             }
         } catch (e: IOException) {
             Log.w(TAG, "Cannot read the last night", e)
             null
         }
+    }
+
+    /** Reads the four per-night sensors; returns null when Home Assistant has neither of them. */
+    private fun readNight(): NightFields? {
+        val range = readState(settings.nightEntity)?.state?.takeIf { it.isNotBlank() && !it.equals("unknown", true) }
+        val total = readState(settings.totalEntity)?.state?.toDoubleOrNull()?.toInt()
+        if (range == null && total == null) return null
+        return NightFields(
+            range = range,
+            fellAsleep = clockOf(readState(settings.fellAsleepEntity)?.state),
+            wokeUp = clockOf(readState(settings.wokeUpEntity)?.state),
+            totalMinutes = total,
+        )
+    }
+
+    /** Turns a `2026-12-18T22:00:37+02:00` timestamp into the local `22:00` clock. */
+    private fun clockOf(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val parsed = runCatching {
+            SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.US).parse(raw)
+        }.getOrNull() ?: return null
+        return SimpleDateFormat("HH:mm", Locale.getDefault()).format(parsed)
     }
 
     private class EntityState(val state: String, val attributes: Map<String, String>)
@@ -119,6 +183,31 @@ class HomeAssistantClient(private val settings: HomeAssistantSettings) {
             Result.Failure(e.message ?: e.javaClass.simpleName)
         }
     }
+
+    /**
+     * Publish the last finished night: its span, when sleep started, when it ended and the total
+     * of detected sleep (see [NightReport]). Written through the states API in either mode, because
+     * these four sensors describe the night itself and need no helper to exist.
+     */
+    suspend fun publishNight(session: SleepSession): Result = withContext(Dispatchers.IO) {
+        try {
+            val failures = mutableListOf<String>()
+            for (sensor in NightReport.sensors(session)) {
+                val attributes = sensor.attributes.entries.joinToString(",") { (key, value) ->
+                    "\"${escape(key)}\":\"${escape(value)}\""
+                }
+                val body = "{\"state\":\"${escape(sensor.state)}\",\"attributes\":{$attributes}}"
+                val posted = postJson("/api/states/${sensor.entityId}", body)
+                if (posted !is HttpResult.Ok) failures += "${sensor.entityId}: ${posted.describe()}"
+            }
+            if (failures.isEmpty()) Result.Success else Result.Failure(failures.joinToString("; "))
+        } catch (e: IOException) {
+            Result.Failure(e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    /** Minimal JSON string escaping: our values are names and timestamps, nothing exotic. */
+    private fun escape(raw: String): String = raw.replace("\\", "\\\\").replace("\"", "\\\"")
 
     /** Write the state of one binary_sensor; no helpers, no Home Assistant configuration needed. */
     private fun publishState(asleep: Boolean, sinceUtcMs: Long?, minutes: Int): Result {
