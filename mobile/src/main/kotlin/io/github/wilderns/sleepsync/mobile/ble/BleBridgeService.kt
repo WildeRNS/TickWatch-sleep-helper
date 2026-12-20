@@ -9,6 +9,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.res.Configuration
+import android.content.res.Resources
 import android.media.AudioManager
 import android.os.Build
 import android.os.IBinder
@@ -28,6 +30,7 @@ import io.github.wilderns.sleepsync.shared.LiveSleepState
 import io.github.wilderns.sleepsync.shared.ble.BridgeJson
 import io.github.wilderns.sleepsync.shared.ble.BridgeMessage
 import io.github.wilderns.sleepsync.shared.ble.QuietControl
+import io.github.wilderns.sleepsync.shared.ble.QuietReport
 import io.github.wilderns.sleepsync.shared.ble.QuietSnapshot
 import io.github.wilderns.sleepsync.shared.ble.ScheduleStamp
 import io.github.wilderns.sleepsync.shared.ble.QuietSync
@@ -148,6 +151,16 @@ class BleBridgeService : Service() {
                 refreshNotification(currentInput())
             }
         }
+    }
+
+    /**
+     * The two notification lines are coloured for the shade's night setting when the notification
+     * is built; switching the phone theme has to rebuild it, or the old colour stays on the new
+     * background until the next watch state arrives.
+     */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        refreshNotification(currentInput())
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -301,11 +314,17 @@ class BleBridgeService : Service() {
         if (!QuietSync.enabled.value) return
         val snapshot = QuietControl.read(this) ?: return
         if (snapshot.sameAs(lastSentQuiet)) return
-        // The charger window puts this phone into DND while the watch sits on the charger; the watch
-        // does nothing in this mode, so its own DND must not be switched on to mirror ours.
-        if (snapshot.dnd && ChargerDnd.holdsDnd(this)) {
+        // Two DNDs must never travel back to the watch: the charger window (the watch does nothing in
+        // that mode) and the DND this phone mirrored from the watch in the first place. Sending the
+        // mirror back made the two devices hold each other in DND after the night (07:25, Zen log).
+        if (!QuietReport.phoneSendsQuiet(
+                dnd = snapshot.dnd,
+                chargerHolds = ChargerDnd.holdsDnd(this),
+                mirroredFromWatch = ChargerDnd.mirroredDnd(this),
+            )
+        ) {
             lastSentQuiet = snapshot
-            Log.i(TAG, "Not sending the phone quiet state: this DND is the charger schedule's")
+            Log.i(TAG, "Not sending the phone quiet state: this DND is the charger schedule's or mirrored from the watch")
             return
         }
         lastSentQuiet = snapshot
@@ -357,6 +376,14 @@ class BleBridgeService : Service() {
                 RemoteViews(packageName, R.layout.notification_status).apply {
                     setTextViewText(R.id.notif_title, title)
                     setTextViewText(R.id.notif_status, status)
+                    // The app theme is a fixed Light one, so ?android:attr/textColorPrimary in the
+                    // layout resolves to near-black even when the phone (and SystemUI's shade) is in
+                    // dark mode; the text then sat unreadable on the dark notification. Colour the
+                    // two lines here from the system night setting instead.
+                    val night = (Resources.getSystem().configuration.uiMode and
+                        Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+                    setTextColor(R.id.notif_title, if (night) 0xFFFFFFFF.toInt() else 0xDE000000.toInt())
+                    setTextColor(R.id.notif_status, if (night) 0xCCFFFFFF.toInt() else 0x8A000000.toInt())
                 },
             )
             // A watch glyph says which app the ongoing notification belongs to; the one thing that

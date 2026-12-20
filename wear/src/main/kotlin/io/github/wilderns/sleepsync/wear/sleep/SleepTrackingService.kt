@@ -20,6 +20,7 @@ import io.github.wilderns.sleepsync.shared.ScheduleWindow
 import io.github.wilderns.sleepsync.wear.MainActivity
 import io.github.wilderns.sleepsync.wear.R
 import io.github.wilderns.sleepsync.wear.BatteryLevel
+import io.github.wilderns.sleepsync.wear.BridgeApp
 import io.github.wilderns.sleepsync.wear.TrackingState
 import io.github.wilderns.sleepsync.wear.dnd.DndController
 import io.github.wilderns.sleepsync.wear.schedule.ChargingState
@@ -484,6 +485,9 @@ class SleepTrackingService : LifecycleService() {
         DndController(this).restore()
         TrackingState.dndActive.value = false
         TrackingState.running.value = false
+        // The night is over, so the DND it owned is over too: tell the phone right away instead of
+        // waiting for the next reconnect (the gated report flips without a filter broadcast).
+        (application as? BridgeApp)?.publishQuietNow()
         TrackingState.startedAtMs.value = null
         // Clear the detector first: the live state must not claim "asleep" for a finished session.
         val finishedAsleep = lastAsleep

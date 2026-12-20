@@ -99,6 +99,9 @@ object ChargerDnd {
     /** Whether the phone's DND is being held by the charger schedule (and must not be mirrored). */
     fun holdsDnd(context: Context): Boolean = prefs(context).getBoolean(KEY_APPLIED, false)
 
+    /** Whether the last quiet report from the watch asked for DND (a DND mirrored from the watch). */
+    fun mirroredDnd(context: Context): Boolean = readMirror(context)?.dnd == true
+
     /**
      * Applies the quiet state the watch just reported (quiet sync on).
      *

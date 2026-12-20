@@ -12,6 +12,7 @@ import android.media.AudioManager
 import android.util.Log
 import io.github.wilderns.sleepsync.shared.ble.BridgeMessage
 import io.github.wilderns.sleepsync.shared.ble.QuietControl
+import io.github.wilderns.sleepsync.shared.ble.QuietReport
 import io.github.wilderns.sleepsync.shared.ble.QuietSync
 import io.github.wilderns.sleepsync.shared.ble.QuietSnapshot
 import io.github.wilderns.sleepsync.shared.ble.ScheduleStamp
@@ -137,7 +138,10 @@ class BridgeApp : Application() {
                 QuietControl.apply(this, QuietSnapshot(message.dnd, message.ringerMode)).let { changed ->
                     Log.i(TAG, "Applied the phone quiet state: dnd=${message.dnd} ringer=${message.ringerMode} changed=$changed")
                 }
-                lastSentQuiet = readQuietKey()
+                // Not lastSentQuiet = readQuietKey(): the broadcast this apply triggers must still
+                // report the gated state, otherwise the phone never hears the correction (it sat in
+                // DND after the watch had already applied the phone's "off" — 07:45).
+                lastSentQuiet = null
             }
 
             is BridgeMessage.Phone -> {
@@ -275,6 +279,10 @@ class BridgeApp : Application() {
             while (true) {
                 delay(STATUS_REFRESH_MS)
                 resendLiveState()
+                // A quiet report that was lost with the link used to leave the phone's mirrored DND
+                // until the next reconnect; a slow re-send heals it without waiting for one.
+                lastSentQuiet = null
+                sendQuiet(readQuietKey())
             }
         }
     }
@@ -304,7 +312,7 @@ class BridgeApp : Application() {
     /** Sends the current DND/ringer state unless it is the one we just applied or sent. */
     private fun sendQuiet(key: String?) {
         if (!QuietSync.enabled.value) return
-        val snapshot = QuietControl.read(this) ?: return
+        val snapshot = reportedQuiet() ?: return
         if (key == null || key == lastSentQuiet) return
         lastSentQuiet = key
         BleBridgeServer.get(this).send(
@@ -318,9 +326,36 @@ class BridgeApp : Application() {
         Log.i(TAG, "Sent the watch quiet state: $snapshot")
     }
 
+    /**
+     * The quiet state as the phone may see it, which is not always the raw filter.
+     *
+     * The watch's own bedtime rule turns DND on without a sleep session; reporting that raw state let
+     * the phone mirror it and hand it back after the night, so both devices stayed in DND long after
+     * getting up (07:25, seen in the Zen log). DND belongs to the night: it is reported as it is
+     * while a night is tracked, and outside a session only if the phone itself asked for it.
+     */
+    private fun reportedQuiet(): QuietSnapshot? {
+        val actual = QuietControl.read(this) ?: return null
+        return QuietSnapshot(
+            dnd = QuietReport.dndFromWatch(
+                tracking = TrackingState.running.value,
+                actualDnd = actual.dnd,
+            ),
+            ringerMode = actual.ringerMode,
+        )
+    }
+
     private fun readQuietKey(): String? {
-        val snapshot = QuietControl.read(this) ?: return null
+        val snapshot = reportedQuiet() ?: return null
         return "${snapshot.dnd}:${snapshot.ringerMode}"
+    }
+
+    /**
+     * Called when a night ends (wake detected, the phone's "I'm awake" request or the stop button):
+     * the gated report may have flipped to DND off without any filter broadcast, so tell the phone.
+     */
+    fun publishQuietNow() {
+        sendQuiet(readQuietKey())
     }
 
     private companion object {
