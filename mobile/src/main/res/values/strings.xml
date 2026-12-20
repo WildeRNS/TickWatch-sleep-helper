@@ -53,7 +53,7 @@
     <string name="bridge_status_battery_unknown">🔋 —</string>
     <string name="bridge_status_battery_aged">🔋 %1$s · as of %2$s</string>
     <string name="bridge_status_stale">as of %1$s</string>
-    <string name="bridge_status_synced">🔗 DND synced</string>
+    <string name="bridge_status_synced">🔗 DND sync on</string>
     <string name="bridge_status_link_only">🔗 Linked, sync off</string>
     <string name="bridge_status_no_link">📴 No link</string>
     <string name="bridge_status_asleep">😴 Sleeping</string>
@@ -85,7 +85,7 @@
     <string name="ha_token">Long-lived token</string>
     <string name="ha_entities">Helpers</string>
     <string name="ha_mode_helpers">Helpers (input_boolean)</string>
-    <string name="ha_mode_hint">Off: a single binary_sensor through the states API, nothing to set up in Home Assistant. On: three helpers, they need input_boolean, input_datetime and input_number in configuration.yaml.</string>
+    <string name="ha_mode_hint">Off: a single binary_sensor through the states API, nothing to set up in Home Assistant. On: input_boolean, input_datetime and input_number helpers for the live state plus three helpers for the last night — created in the Home Assistant UI.</string>
     <string name="ha_entity_sleep">Sleep sensor (binary_sensor)</string>
     <string name="ha_entity_boolean">Sleep switch (input_boolean)</string>
     <string name="ha_entity_state">Sleep sensor (binary_sensor)</string>

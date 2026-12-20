@@ -230,12 +230,21 @@ class HomeAssistantClient(private val settings: HomeAssistantSettings) {
             )
             if (total !is HttpResult.Ok) return@withContext Result.Failure(total.describe())
 
-            val stored = readState(settings.nightTotalEntity)?.state?.toDoubleOrNull()?.toInt()
-            if (stored != values.minutes) {
-                Result.Failure("${settings.nightTotalEntity} reported $stored, expected ${values.minutes}")
-            } else {
-                Result.Success
+            // Read all three back: the service calls answer 200 even when the helper ignored the
+            // value (a missing helper is checked above, but a rejected timestamp was not).
+            val storedStart = entityState(settings.nightStartEntity)
+            if (storedStart != values.startStamp) {
+                return@withContext Result.Failure("${settings.nightStartEntity} reported $storedStart, expected ${values.startStamp}")
             }
+            val storedEnd = entityState(settings.nightEndEntity)
+            if (storedEnd != values.endStamp) {
+                return@withContext Result.Failure("${settings.nightEndEntity} reported $storedEnd, expected ${values.endStamp}")
+            }
+            val stored = entityState(settings.nightTotalEntity)?.toDoubleOrNull()?.toInt()
+            if (stored != values.minutes) {
+                return@withContext Result.Failure("${settings.nightTotalEntity} reported $stored, expected ${values.minutes}")
+            }
+            Result.Success
         } catch (e: IOException) {
             Result.Failure(e.message ?: e.javaClass.simpleName)
         }
@@ -280,17 +289,30 @@ class HomeAssistantClient(private val settings: HomeAssistantSettings) {
         if (booleanCall !is HttpResult.Ok) return Result.Failure(booleanCall.describe())
 
         if (asleep && sinceUtcMs != null) {
-            callService(
+            val since = stamp(sinceUtcMs)
+            val sinceCall = callService(
                 "input_datetime",
                 "set_datetime",
-                "\"entity_id\":\"${settings.sinceEntity}\",\"datetime\":\"${stamp(sinceUtcMs)}\"",
+                "\"entity_id\":\"${settings.sinceEntity}\",\"datetime\":\"$since\"",
             )
+            if (sinceCall !is HttpResult.Ok) return Result.Failure(sinceCall.describe())
+            // A service call for an entity that exists always answers 200, even when nothing changed;
+            // read the value back so a rejected timestamp cannot pass as a successful publish.
+            val storedSince = entityState(settings.sinceEntity)
+            if (storedSince != since) {
+                return Result.Failure("${settings.sinceEntity} reported $storedSince after setting $since")
+            }
         }
-        callService(
+        val minutesCall = callService(
             "input_number",
             "set_value",
             "\"entity_id\":\"${settings.minutesEntity}\",\"value\":$minutes",
         )
+        if (minutesCall !is HttpResult.Ok) return Result.Failure(minutesCall.describe())
+        val storedMinutes = entityState(settings.minutesEntity)?.toDoubleOrNull()?.toInt()
+        if (storedMinutes != minutes) {
+            return Result.Failure("${settings.minutesEntity} reported $storedMinutes, expected $minutes")
+        }
 
         val expected = if (asleep) "on" else "off"
         val updated = entityState(settings.booleanEntity)

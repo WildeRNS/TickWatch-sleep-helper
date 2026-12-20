@@ -262,6 +262,17 @@ class SleepDetector(
             .toMutableList()
         awakeSinceMs?.let { if (endMs > it) spans += AwakeSpan(it.coerceAtLeast(startMs), endMs) }
         val durationMs = (endMs - startMs).coerceAtLeast(0L)
+        val awakeMs = spans.sumOf { it.durationMs }
+        val asleepStart = (firstAsleepSinceMs ?: asleepSinceMs)?.coerceIn(startMs, endMs)
+        val asleepEnd = asleepUntilMs?.coerceIn(startMs, endMs)
+        val asleepSpan = if (asleepStart != null && asleepEnd != null) (asleepEnd - asleepStart).coerceAtLeast(0L) else 0L
+        // Sleep total is accumulated per whole slice, while the onset and the wake-up are exact
+        // moments inside slices: without this clamp a wake-up in the middle of a slice left more
+        // sleep than the span between onset and wake-up, and asleep + awake longer than the session.
+        val asleepMs = asleepTotalMs
+            .coerceAtMost(asleepSpan)
+            .coerceAtMost((durationMs - awakeMs).coerceAtLeast(0L))
+            .coerceAtLeast(0L)
         return SleepSession(
             sessionId = sessionId,
             startUtcMs = startMs,
@@ -269,10 +280,10 @@ class SleepDetector(
             segments = emptyList(),
             movementScore = movementScore,
             source = "wear:detector",
-            asleepStartUtcMs = firstAsleepSinceMs ?: asleepSinceMs,
-            asleepEndUtcMs = asleepUntilMs,
-            asleepMs = asleepTotalMs.coerceIn(0L, durationMs),
-            awakeMs = spans.sumOf { it.durationMs },
+            asleepStartUtcMs = asleepStart,
+            asleepEndUtcMs = asleepEnd,
+            asleepMs = asleepMs,
+            awakeMs = awakeMs,
             wakeCount = wakeCount,
             awakeSpans = spans,
         )
@@ -346,31 +357,48 @@ class SleepDetector(
         restlessRunStartMs = null
         if (quietRunStartMs == null) quietRunStartMs = epoch.startMs
         quietRunMs += epoch.durationMs
+        var countedThisEpoch = false
         if (!asleep && quietRunMs >= QUIET_TO_SLEEP_MS) {
             val quietStart = quietRunStartMs ?: epoch.startMs
             asleep = true
-            asleepSinceMs = quietStart
-            // The quiet stretch that confirmed sleep is sleep as well, and the reported onset is its
-            // start: counting only from the confirming epoch would lose ten minutes at every re-sleep.
-            asleepTotalMs += quietRunMs - epoch.durationMs
-            // The wearer fell asleep again: close the awake stretch where the quiet run began, not at
-            // the moment the threshold was crossed, so the reported wake-up is only as long as it
-            // lasted. A span that would end before it starts is dropped rather than stored inverted.
             val awakeFrom = awakeSinceMs
-            if (awakeFrom != null) {
-                val awakeUntil = quietStart.coerceAtLeast(awakeFrom)
-                if (awakeUntil > awakeFrom) awakeSpans += AwakeSpan(awakeFrom, awakeUntil)
-                awakeSinceMs = null
+            // Backdating sleep to the start of the quiet stretch is honest for falling asleep the
+            // first time, and for a re-sleep that began well after a confirmed wake-up. It is not
+            // when the quiet run began at (or before) the very moment sleep was declared over: the
+            // wearer was reported awake for the whole quiet stretch, and moving the onset back
+            // would close a zero-length awake span (dropped), erase that awake time and store the
+            // night as continuous sleep. The night of 19->20 Dec did exactly that: wakeCount 2 with
+            // one span, asleepMs longer than asleepEnd - asleepStart. There sleep starts only now,
+            // the awake stretch runs up to this confirming slice, and the slice itself is awake.
+            if (awakeFrom != null && quietStart <= awakeFrom) {
+                asleepSinceMs = epoch.endMs
+                asleepUntilMs = epoch.endMs
+                if (epoch.endMs > awakeFrom) awakeSpans += AwakeSpan(awakeFrom, epoch.endMs)
+            } else {
+                asleepSinceMs = quietStart
+                // The quiet stretch that confirmed sleep is sleep as well, and the reported onset is
+                // its start: counting only from the confirming epoch would lose ten minutes at every
+                // re-sleep. The awake stretch closes where the quiet run began, so the reported
+                // wake-up is only as long as it lasted.
+                asleepTotalMs += quietRunMs - epoch.durationMs
+                if (awakeFrom != null) {
+                    val awakeUntil = quietStart.coerceAtLeast(awakeFrom)
+                    if (awakeUntil > awakeFrom) awakeSpans += AwakeSpan(awakeFrom, awakeUntil)
+                }
+                countedThisEpoch = true
             }
-            if (firstAsleepSinceMs == null) firstAsleepSinceMs = quietStart
+            awakeSinceMs = null
+            if (firstAsleepSinceMs == null) firstAsleepSinceMs = asleepSinceMs
             // A new sleep starts with a clean slate: triggers, vendor codes and the quiet run of the
             // previous stretch must not count towards ending this one.
             quietRunMs = 0
             quietRunStartMs = null
             wakeTriggers.clear()
             vendorAwakeSinceMs = null
+        } else if (asleep) {
+            countedThisEpoch = true
         }
-        if (asleep) {
+        if (countedThisEpoch) {
             asleepTotalMs += epoch.durationMs
             asleepUntilMs = epoch.endMs
         }

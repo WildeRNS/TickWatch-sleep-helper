@@ -14,8 +14,9 @@ import kotlinx.coroutines.flow.asStateFlow
  * not a registry entity, so a Home Assistant restart drops it until the next publish recreates it.
  *
  * [PublishMode.HELPERS] writes `input_boolean` + `input_datetime` + `input_number`: those survive a
- * restart, but they exist only when the matching key is present in `configuration.yaml` — Home
- * Assistant 2026.x has no API to create them, the helpers screen writes them into that file.
+ * restart, but they must exist in Home Assistant first — like every helper they are created in the
+ * UI (Settings → Devices & services → Helpers) and live in Home Assistant's own registry, not in
+ * `configuration.yaml`.
  */
 enum class PublishMode {
     /** One `binary_sensor` written through the states API: no Home Assistant configuration needed. */

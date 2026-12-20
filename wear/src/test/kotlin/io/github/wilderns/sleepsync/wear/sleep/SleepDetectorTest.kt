@@ -307,6 +307,76 @@ class SleepDetectorTest {
     }
 
     @Test
+    fun `a re-sleep confirmed right at the wake-up does not erase the awake stretch`() {
+        // The night of 19->20 Dec: the firmware's awake code ended sleep at 01:08:41 and the next
+        // slice was already quiet, so the quiet run began at the wake-up itself. Backdating the
+        // re-sleep to the start of that run closed a zero-length awake span (dropped) and the night
+        // came out as continuous sleep: wakeCount 2 with a single span for the final wake-up only,
+        // asleepMs longer than asleepEnd - asleepStart and asleep + awake longer than the session.
+        val detector = SleepDetector()
+        detector.begin(start)
+        detector.poll(start + 30 * minute)
+        assertTrue(detector.asleep)
+
+        val wokeAt = start + 42 * minute
+        detector.noteVendorState(awake = true, timestampMs = start + 30 * minute)
+        detector.poll(wokeAt)
+        assertFalse("The vendor awake code ends sleep", detector.asleep)
+        detector.noteVendorState(awake = false, timestampMs = wokeAt)
+
+        // Twenty-eight quiet minutes after the wake-up: the quiet run began at wokeAt.
+        detector.poll(start + 70 * minute)
+        assertTrue("Quiet again puts the wearer back to sleep", detector.asleep)
+        val onset = detector.asleepSinceMs!!
+        assertTrue("Sleep onset $onset is before the confirmed wake-up $wokeAt", onset >= wokeAt)
+
+        detector.poll(start + 90 * minute)
+        val end = start + 91 * minute
+        val session = detector.buildSession("night", start, end)
+
+        assertEquals("One wake-up was confirmed", 1, session.wakeCount)
+        assertEquals("The awake stretch must be kept, not dropped", 1, session.awakeSpans.size)
+        assertTrue(
+            "The quiet confirmation window was awake: ${session.awakeMs} ms",
+            session.awakeMs >= 10 * minute,
+        )
+        val awakeSpan = session.awakeSpans.first()
+        assertEquals("The awake span starts at the wake-up", wokeAt, awakeSpan.startUtcMs)
+        assertEquals("The night still starts at the first onset", start, session.asleepStartUtcMs)
+        val span = session.asleepEndUtcMs!! - session.asleepStartUtcMs!!
+        assertTrue(
+            "asleepMs ${session.asleepMs} longer than the asleep span $span",
+            session.asleepMs <= span,
+        )
+        assertEquals("Awake time is the sum of the spans", session.awakeMs, session.awakeSpans.sumOf { it.durationMs })
+        assertTrue(
+            "asleep + awake ${session.asleepMs + session.awakeMs} longer than the session ${end - start}",
+            session.asleepMs + session.awakeMs <= end - start,
+        )
+    }
+
+    @Test
+    fun `sleep totals never exceed the span or the session`() {
+        // The wake-up inside a slice: the last slice was counted whole as sleep while asleepUntilMs is
+        // the exact moment the firmware code confirmed the wake-up inside it (19->20 Dec: 7.5 s more
+        // sleep than asleepEnd - asleepStart, and asleep + awake longer than the session).
+        val detector = SleepDetector()
+        detector.begin(start)
+        detector.poll(start + 30 * minute)
+        detector.noteVendorState(awake = true, timestampMs = start + 30 * minute)
+        detector.poll(start + 42 * minute + 15_000)
+        assertFalse(detector.asleep)
+
+        val session = detector.buildSession("night", start, start + 50 * minute)
+        val span = session.asleepEndUtcMs!! - session.asleepStartUtcMs!!
+        assertTrue("asleepMs ${session.asleepMs} > span $span", session.asleepMs <= span)
+        assertTrue(
+            "asleep + awake ${session.asleepMs + session.awakeMs} > session",
+            session.asleepMs + session.awakeMs <= 50 * minute,
+        )
+    }
+
+    @Test
     fun `a night finished while awake still reports the open wake-up`() {
         val detector = SleepDetector()
         detector.feed(start, 60 * minute, noiseAmplitude = 0.02f)

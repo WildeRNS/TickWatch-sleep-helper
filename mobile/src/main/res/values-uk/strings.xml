@@ -53,7 +53,7 @@
     <string name="bridge_status_battery_unknown">🔋 —</string>
     <string name="bridge_status_battery_aged">🔋 %1$s · станом на %2$s</string>
     <string name="bridge_status_stale">станом на %1$s</string>
-    <string name="bridge_status_synced">🔗 DND синхронізовано</string>
+    <string name="bridge_status_synced">🔗 DND-синк увімк.</string>
     <string name="bridge_status_link_only">🔗 Зв’язок, синх. вимк.</string>
     <string name="bridge_status_no_link">📴 Немає зв’язку</string>
     <string name="bridge_status_asleep">😴 Сон</string>
@@ -85,7 +85,7 @@
     <string name="ha_token">Довгостроковий токен</string>
     <string name="ha_entities">Хелпери</string>
     <string name="ha_mode_helpers">Хелпери (input_boolean)</string>
-    <string name="ha_mode_hint">Вимкнено: один binary_sensor через states API, у Home Assistant нічого налаштовувати не треба. Увімкнено: три хелпери, потрібні input_boolean, input_datetime і input_number у configuration.yaml.</string>
+    <string name="ha_mode_hint">Вимкнено: один binary_sensor через states API, у Home Assistant нічого налаштовувати не треба. Увімкнено: хелпери input_boolean, input_datetime, input_number для живого стану й три хелпери для останньої ночі — створюються в UI Home Assistant.</string>
     <string name="ha_entity_sleep">Сенсор сну (binary_sensor)</string>
     <string name="ha_entity_boolean">Перемикач сну (input_boolean)</string>
     <string name="ha_entity_state">Сенсор сну (binary_sensor)</string>

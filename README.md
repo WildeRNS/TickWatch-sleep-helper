@@ -187,7 +187,7 @@ most every 15 minutes while asleep, but a restart drops it until then. `State` m
 needs zero Home Assistant configuration; `Helpers` mode is what a long-lived setup should use.
 
 Helpers used here: `input_boolean.watch_sleep` (sleeping now), `input_datetime.watch_sleep_since`
-(when this sleep started), `input_number.watch_sleep_minutes` (minutes slept). Home Assistant 2026.12
+(when this sleep started; after waking up it keeps the last onset), `input_number.watch_sleep_minutes` (minutes slept). Home Assistant 2026.12
 cannot create them from its own REST/WebSocket API (the `input_*` integrations report
 `config_flow: None`, so `POST /api/config/config_entries/flow` answers `404 Invalid handler specified`);
 they were created out of band with the `hass` profile's `ha_config_set_helper`, which writes the storage

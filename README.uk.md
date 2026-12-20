@@ -188,7 +188,7 @@ template-сенсор. Стан, виставлений через `states`, ж�
 для довготривалого налаштування правильний режим — `Хелпери`.
 
 Хелпери тут такі: `input_boolean.watch_sleep` (спить зараз), `input_datetime.watch_sleep_since` (коли
-почався цей сон), `input_number.watch_sleep_minutes` (скільки хвилин). Home Assistant 2026.12 не вміє
+почався цей сон; після пробудження лишається час останнього засинання), `input_number.watch_sleep_minutes` (скільки хвилин). Home Assistant 2026.12 не вміє
 створювати їх через власний REST/WebSocket API (інтеграції `input_*` мають `config_flow: None`, тож
 `POST /api/config/config_entries/flow` відповідає `404 Invalid handler specified`); їх створив профіль
 `hass` інструментом `ha_config_set_helper`, який пише storage-колекцію напряму — без правки YAML і без
