@@ -336,13 +336,15 @@ class BridgeApp : Application() {
      */
     private fun reportedQuiet(): QuietSnapshot? {
         val actual = QuietControl.read(this) ?: return null
+        // Gating DND off on a watch whose ringer is still silent for a moment after the session
+        // ended would send the one state Android turns back into DND; normalize it to vibrate.
         return QuietSnapshot(
             dnd = QuietReport.dndFromWatch(
                 tracking = TrackingState.running.value,
                 actualDnd = actual.dnd,
             ),
             ringerMode = actual.ringerMode,
-        )
+        ).normalized()
     }
 
     private fun readQuietKey(): String? {

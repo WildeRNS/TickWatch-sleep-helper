@@ -220,14 +220,14 @@ class BleBridgeService : Service() {
                         Log.i(TAG, "Quiet sync is off, ignoring the watch state")
                         return
                     }
-                    val target = QuietSnapshot(dnd = message.dnd, ringerMode = message.ringerMode)
+                    val target = QuietSnapshot(dnd = message.dnd, ringerMode = message.ringerMode).normalized()
                     // The charger window is merged in: the watch on the charger reports DND off, and
                     // that "off" must not undo the phone's own charger DND.
                     val changed = ChargerDnd.onWatchQuiet(this, target)
                     // A mirrored DND must not outlive the link that reported it (see the watchdog).
                     if (QuietControl.read(this)?.dnd == true) MirrorDndWatchdog.arm(this)
                     else MirrorDndWatchdog.disarm(this)
-                    lastSentQuiet = QuietControl.read(this)
+                    lastSentQuiet = QuietControl.read(this)?.normalized()
                     Log.i(TAG, "Applied the watch quiet state: $target changed=$changed")
                 }
             }
@@ -312,7 +312,11 @@ class BleBridgeService : Service() {
     /** Sends the current DND/ringer state unless sync is off or it is the state we just applied. */
     private fun sendQuiet() {
         if (!QuietSync.enabled.value) return
-        val snapshot = QuietControl.read(this) ?: return
+        val raw = QuietControl.read(this) ?: return
+        val snapshot = raw.normalized()
+        if (snapshot != raw) {
+            Log.i(TAG, "Normalized the phone quiet state $raw to $snapshot before sending")
+        }
         if (snapshot.sameAs(lastSentQuiet)) return
         // Two DNDs must never travel back to the watch: the charger window (the watch does nothing in
         // that mode) and the DND this phone mirrored from the watch in the first place. Sending the

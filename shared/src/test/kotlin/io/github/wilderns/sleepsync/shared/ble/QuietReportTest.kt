@@ -1,5 +1,6 @@
 package io.github.wilderns.sleepsync.shared.ble
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -38,5 +39,25 @@ class QuietReportTest {
     @Test
     fun `a DND-off report is always sent`() {
         assertTrue(QuietReport.phoneSendsQuiet(dnd = false, chargerHolds = true, mirroredFromWatch = true))
+    }
+
+    @Test
+    fun `DND off never travels with a silent ringer`() {
+        // The state after getting up on 21 Dec: the watch gated DND off while the ringer was still
+        // silent for a moment; Android turns silent back into DND, so the two sides cycled.
+        assertEquals(
+            QuietSnapshot(dnd = false, ringerMode = QuietSnapshot.RINGER_VIBRATE),
+            QuietSnapshot(dnd = false, ringerMode = QuietSnapshot.RINGER_SILENT).normalized(),
+        )
+        assertEquals(
+            QuietSnapshot(dnd = false, ringerMode = 2),
+            QuietSnapshot(dnd = false, ringerMode = 2).normalized(),
+        )
+    }
+
+    @Test
+    fun `a silent ringer with DND on is a valid state`() {
+        val quiet = QuietSnapshot(dnd = true, ringerMode = QuietSnapshot.RINGER_SILENT)
+        assertEquals(quiet, quiet.normalized())
     }
 }

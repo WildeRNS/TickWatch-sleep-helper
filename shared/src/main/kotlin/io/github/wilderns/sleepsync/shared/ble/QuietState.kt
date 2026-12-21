@@ -9,6 +9,25 @@ import android.util.Log
 data class QuietSnapshot(val dnd: Boolean, val ringerMode: Int) {
 
     fun sameAs(other: QuietSnapshot?): Boolean = other != null && other.dnd == dnd && other.ringerMode == ringerMode
+
+    /**
+     * The state Android can actually hold.
+     *
+     * Setting the ringer to silent from an app makes the system turn DND on (ZenModeHelper
+     * `onSetRingerModeExternal`), and switching DND off while the ringer is silent restores the
+     * previous ringer. So "DND off, ringer silent" does not exist: sending it made the phone turn
+     * DND on from the silent ringer, report that back, and the two sides rewrote the filter and the
+     * ringer several times a second after getting up (07:08:35, 21 Dec). DND off always travels with
+     * a non-silent ringer; priority DND with any ringer is stable.
+     */
+    fun normalized(): QuietSnapshot =
+        if (!dnd && ringerMode == RINGER_SILENT) copy(ringerMode = RINGER_VIBRATE) else this
+
+    companion object {
+        /** AudioManager.RINGER_MODE_SILENT / RINGER_MODE_VIBRATE as plain values, so tests need no framework. */
+        const val RINGER_SILENT = 0
+        const val RINGER_VIBRATE = 1
+    }
 }
 
 /**
@@ -34,29 +53,33 @@ object QuietControl {
     fun apply(context: Context, target: QuietSnapshot): Boolean {
         var changed = false
         val first = read(context) ?: return false
+        val wanted = target.normalized()
+        if (wanted != target) {
+            Log.i(TAG, "Coerced $target to $wanted: Android cannot hold DND off with a silent ringer")
+        }
 
         // The ringer goes first. On the phone, changing the ringer mode from the outside re-derives
         // the implicit DND state: on 18 Dec the phone dropped a DND that was already on
         // ("set_zen_mode: off, ringerModeExternal") right after the watch's ringer was applied, and
         // the filter write that came before it was silently discarded. So the filter is written
         // last, against a fresh read taken after the ringer move.
-        if (first.ringerMode != target.ringerMode) {
+        if (first.ringerMode != wanted.ringerMode) {
             val audio = context.getSystemService(AudioManager::class.java)
             if (audio != null) {
                 runCatching {
-                    audio.ringerMode = target.ringerMode
+                    audio.ringerMode = wanted.ringerMode
                     changed = true
                 }.onFailure { Log.w(TAG, "Cannot change the ringer mode", it) }
             }
         }
 
         val current = read(context) ?: return changed
-        if (current.dnd != target.dnd) {
+        if (current.dnd != wanted.dnd) {
             val notifications = context.getSystemService(NotificationManager::class.java)
             if (notifications != null && notifications.isNotificationPolicyAccessGranted) {
                 runCatching {
                     notifications.setInterruptionFilter(
-                        if (target.dnd) NotificationManager.INTERRUPTION_FILTER_PRIORITY
+                        if (wanted.dnd) NotificationManager.INTERRUPTION_FILTER_PRIORITY
                         else NotificationManager.INTERRUPTION_FILTER_ALL,
                     )
                     changed = true

@@ -110,10 +110,11 @@ object ChargerDnd {
      */
     fun onWatchQuiet(context: Context, mirror: QuietSnapshot): Boolean {
         val appContext = context.applicationContext
-        storeMirror(appContext, mirror)
+        val state = mirror.normalized()
+        storeMirror(appContext, state)
         val chargerWanted = wantedNow(appContext)
-        if (chargerWanted && !mirror.dnd) markApplied(appContext, true)
-        val target = QuietSnapshot(dnd = mirror.dnd || chargerWanted, ringerMode = mirror.ringerMode)
+        if (chargerWanted && !state.dnd) markApplied(appContext, true)
+        val target = QuietSnapshot(dnd = state.dnd || chargerWanted, ringerMode = state.ringerMode)
         return QuietControl.apply(appContext, target)
     }
 
@@ -241,7 +242,7 @@ object ChargerDnd {
         return QuietSnapshot(
             dnd = prefs.getBoolean(KEY_MIRROR_DND, false),
             ringerMode = prefs.getInt(KEY_MIRROR_RINGER, -1),
-        )
+        ).normalized()
     }
 
     private fun prefs(context: Context) =
