@@ -444,6 +444,138 @@ class SleepDetectorTest {
     }
 
     @Test
+    fun `walking while asleep confirms the wake-up at once without a 15-minute wait`() {
+        val detector = SleepDetector()
+        detector.begin(start)
+        detector.poll(start + 11 * minute)
+        assertTrue("Night must start asleep", detector.asleep)
+
+        // A trip to the bathroom at 02:30: twelve shoes on the floor are not a stir.
+        val walk = start + 150 * minute
+        repeat(12) { step -> detector.noteSteps(1, walk + step * 3_000L) }
+
+        assertFalse("Steps must confirm the wake-up at once", detector.asleep)
+        assertEquals("One wake-up is recorded", 1, detector.wakeCount)
+        assertEquals(
+            "Awake from the step that completed the walk",
+            walk + 11 * 3_000L,
+            detector.awakeSinceMs,
+        )
+    }
+
+    @Test
+    fun `a night-time walk to the bathroom does not mark getting up`() {
+        val detector = SleepDetector()
+        detector.begin(start)
+        detector.poll(start + 11 * minute)
+        val walk = start + 150 * minute
+        repeat(12) { step -> detector.noteSteps(1, walk + step * 3_000L) }
+        assertFalse(detector.asleep)
+
+        // Quiet again, but awake evidence holds for three minutes, then ten quiet minutes re-sleep.
+        detector.poll(walk + 15 * minute)
+
+        assertTrue("Quiet after the walk must confirm sleep again", detector.asleep)
+        assertNull("A bathroom trip must not mark getting up", detector.gotUpAtMs)
+    }
+
+    @Test
+    fun `steps after waking mark the moment the wearer got out of bed`() {
+        val detector = SleepDetector()
+        detector.begin(start)
+        detector.poll(start + 11 * minute)
+        assertTrue(detector.asleep)
+
+        val wake = start + 8 * 60 * minute
+        // Getting out of bed and walking about for two minutes: 30 steps, a step burst.
+        repeat(30) { step -> detector.noteSteps(1, wake + step * 4_000L) }
+        assertFalse("Steps end the sleep", detector.asleep)
+        assertNull("The rise is not recorded before the wearer has stayed up", detector.gotUpAtMs)
+
+        // Eleven minutes after the first step the wearer is still active (one more step): confirmed rise.
+        val laterStep = wake + 11 * minute
+        detector.noteSteps(1, laterStep)
+
+        assertEquals(
+            "The rise is dated to where the wake-up walking was confirmed",
+            detector.awakeSinceMs,
+            detector.gotUpAtMs,
+        )
+        val session = detector.buildSession("night", start, laterStep + 30_000L)
+        assertEquals(
+            "The saved night keeps the time the wearer got up",
+            detector.gotUpAtMs,
+            session.gotUpUtcMs,
+        )
+    }
+
+    @Test
+    fun `using a screen after waking keeps the night from confirming sleep again`() {
+        val detector = SleepDetector()
+        detector.begin(start)
+        detector.poll(start + 11 * minute)
+        assertTrue(detector.asleep)
+
+        val wake = start + 8 * 60 * minute
+        repeat(12) { step -> detector.noteSteps(1, wake + step * 3_000L) }
+        assertFalse(detector.asleep)
+
+        // The wearer lies still but picks the phone up every two minutes: not falling asleep.
+        var minute = 1
+        while (minute <= 12) {
+            detector.poll(wake + minute * minute)
+            detector.noteScreenActivity(wake + minute * minute)
+            minute += 2
+        }
+        detector.poll(wake + 13 * minute)
+
+        assertFalse("Screen use after waking must not count as sleep", detector.asleep)
+        assertNull("No step burst, so no rise is claimed", detector.gotUpAtMs)
+    }
+
+    @Test
+    fun `the firmware awake verdict stays sticky and stops a re-sleep`() {
+        val detector = SleepDetector()
+        detector.begin(start)
+        detector.poll(start + 11 * minute)
+        assertTrue(detector.asleep)
+
+        val wake = start + 8 * 60 * minute
+        detector.noteVendorState(awake = true, timestampMs = wake)
+        detector.poll(wake + 11 * minute)
+        assertFalse("Ten minutes of the firmware's awake code end the night", detector.asleep)
+
+        // The vendor sensor only reports on change: no new event, the verdict must still hold.
+        detector.poll(wake + 25 * minute)
+        assertFalse("A silent sensor must not let sleep confirm while the firmware says awake", detector.asleep)
+
+        detector.noteVendorState(awake = false, timestampMs = wake + 26 * minute)
+        detector.poll(wake + 45 * minute)
+        assertTrue("Once the firmware drops its awake code, quiet sleep can confirm again", detector.asleep)
+    }
+
+    @Test
+    fun `returning to bed clears the rise candidate and the next morning records a new one`() {
+        val detector = SleepDetector()
+        detector.begin(start)
+        detector.poll(start + 11 * minute)
+        val wake = start + 8 * 60 * minute
+        repeat(30) { step -> detector.noteSteps(1, wake + step * 4_000L) }
+        detector.noteSteps(1, wake + 11 * minute)
+        assertTrue("The first rise was detected", detector.gotUpAtMs != null)
+
+        // The wearer goes back to bed: hold after the last step, then ten quiet minutes confirm
+        // sleep and clear the rise candidate (it was a night waking, not a morning).
+        detector.poll(wake + 32 * minute)
+        assertTrue("Returning to bed confirms sleep again", detector.asleep)
+        assertNull("A new sleep clears the previous rise", detector.gotUpAtMs)
+        assertNull(
+            "A night that is still running carries no got-up time",
+            detector.buildSession("night", start, wake + 32 * minute).gotUpUtcMs,
+        )
+    }
+
+    @Test
     fun `missing samples keep sleep going instead of waking it up`() {
         val detector = SleepDetector()
         detector.feed(start, 30 * minute, noiseAmplitude = 0.02f)

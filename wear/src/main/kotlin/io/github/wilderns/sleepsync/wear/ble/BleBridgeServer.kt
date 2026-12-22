@@ -131,6 +131,21 @@ class BleBridgeServer private constructor(context: Context) {
     /** Message ids already pushed on the current connection; cleared whenever the phone drops. */
     private val sent = HashSet<Int>()
 
+    /**
+     * Frames waiting for the phone, sent one at a time by [pumpFrames].
+     *
+     * Several `notifyCharacteristicChanged` calls in a row lose frames on this phone/watch pair:
+     * single-frame snapshots arrived, while a two-frame session sat unacknowledged in the outbox
+     * and was flushed over and over. `onNotificationSent` is not called at all on this watch, so
+     * pacing cannot wait for it; one frame per [FRAME_GAP_MS] is what the controller keeps.
+     */
+    private val frameQueue = ArrayDeque<ByteArray>()
+    private var frameInFlight = false
+    private var frameToken = 0
+
+    /** A fresh subscription is not ready to receive notifications for a moment; see [flushOnMain]. */
+    private var subscribeReadyAtMs = 0L
+
     fun setListener(listener: ((BridgeMessage) -> Unit)?) {
         this.listener = listener
     }
@@ -225,67 +240,94 @@ class BleBridgeServer private constructor(context: Context) {
      */
     fun pending(): Int = outbox.storedCount()
 
-    /** Push whatever is in the outbox to the connected phone, paced as described at [sendPaced]. */
+    /** Push whatever is in the outbox to the connected phone, paced as described at [pumpFrames]. */
     fun flush() {
+        watchdogHandler.post { flushOnMain() }
+    }
+
+    private fun flushOnMain() {
         // Notifications sent before the phone wrote the notify descriptor are dropped without an
         // error while the entry is already marked as sent: a session flushed at the connect event sat
         // in the queue for days until something cleared that mark. Wait for the subscription.
         if (!subscribed) return
-        val device = central ?: return
+        val wait = subscribeReadyAtMs - SystemClock.elapsedRealtime()
+        if (wait > 0) {
+            // The phone answers the CCCD write, but its client enables notifications a few
+            // milliseconds later; the first frame notified in that gap is dropped silently.
+            watchdogHandler.postDelayed({ flushOnMain() }, wait)
+            return
+        }
         val server = gattServer ?: return
-        val characteristic = server.getService(UUID.fromString(BleIds.SERVICE))
-            ?.getCharacteristic(UUID.fromString(BleIds.TO_PHONE)) ?: return
 
-        val chunkSize = (mtu - 3 - BleFrames.HEADER_SIZE).coerceAtLeast(BleFrames.MIN_CHUNK)
-        val frames = ArrayList<ByteArray>()
+        // A 514-byte notification (the ATT maximum at MTU 517) never reaches this phone: frame 0
+        // of the session vanished while frame 1 arrived, retry after retry. 500 bytes is kept by
+        // the controller and still keeps the usual small night to a couple of frames.
+        val chunkSize = minOf(mtu - 3 - BleFrames.HEADER_SIZE, MAX_CHUNK_BYTES)
+            .coerceAtLeast(BleFrames.MIN_CHUNK)
+        var added = false
         for (entry in outbox.all().filterNot { it.id in sent }) {
             sent += entry.id
             val encoded = BleFrames.encode(entry.id, entry.payload, chunkSize)
             Log.i(TAG, "Queued ${kindOf(entry.payload)} #${entry.id}: ${entry.payload.size} bytes, ${encoded.size} frame(s)")
-            frames += encoded
+            frameQueue.addAll(encoded)
+            added = true
         }
-        if (frames.isEmpty()) return
+        if (!added) return
         Log.i(TAG, "Bridge flushed ${outbox.pendingCount()} message(s)")
-        // Every transmission is posted, so two flushes cannot interleave their frames on the shared
-        // characteristic object and a stretch of frames cannot block the caller's thread.
-        watchdogHandler.post { sendPaced(device, server, characteristic, frames, 0) }
+        pumpFrames()
+    }
+
+    /** Sends the next queued frame, then waits [FRAME_GAP_MS] before the one after it. */
+    private fun pumpFrames() {
+        if (frameInFlight) return
+        val device = central
+        val server = gattServer
+        val characteristic = server?.getService(UUID.fromString(BleIds.SERVICE))
+            ?.getCharacteristic(UUID.fromString(BleIds.TO_PHONE))
+        if (device == null || server == null || characteristic == null) {
+            frameQueue.clear()
+            return
+        }
+        val frame = frameQueue.removeFirstOrNull() ?: return
+        frameInFlight = true
+        frameToken += 1
+        val token = frameToken
+        characteristic.value = frame
+        characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+        val accepted = runCatching { server.notifyCharacteristicChanged(device, characteristic, false) }
+            .getOrDefault(false)
+        if (!accepted) {
+            abortFrames("Notify failed")
+            return
+        }
+        watchdogHandler.postDelayed(
+            {
+                if (frameInFlight && token == frameToken) {
+                    frameInFlight = false
+                    pumpFrames()
+                }
+            },
+            FRAME_GAP_MS,
+        )
     }
 
     /**
-     * Sends [frames] in short bursts with a pause between them.
-     *
-     * A session with many awake stretches is a few dozen notifications at MTU 517. Notifying them
-     * back to back overruns the controller's buffer: the phone quietly receives a prefix, the message
-     * is never reassembled nor acknowledged, and the next reconnect flushes the same bytes again.
-     * Four frames per burst keeps the phone ahead and still sends a whole night in well under a second.
+     * Gives up on a failed transmission without losing anything: the outbox still holds every
+     * unacknowledged message, so clearing `sent` makes the next flush start from the top.
      */
-    private fun sendPaced(
-        device: BluetoothDevice,
-        server: BluetoothGattServer,
-        characteristic: BluetoothGattCharacteristic,
-        frames: List<ByteArray>,
-        from: Int,
-    ) {
-        if (central !== device || gattServer !== server) return
-        var index = from
-        val until = minOf(frames.size, from + FRAMES_PER_BURST)
-        while (index < until) {
-            characteristic.value = frames[index]
-            characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-            val accepted = runCatching { server.notifyCharacteristicChanged(device, characteristic, false) }
-                .getOrDefault(false)
-            if (!accepted) {
-                Log.w(TAG, "Notify failed at frame $index of ${frames.size}, ${outbox.pendingCount()} message(s) still queued")
-                return
-            }
-            index += 1
+    private fun abortFrames(reason: String) {
+        Log.w(TAG, "$reason, ${outbox.pendingCount()} message(s) still queued; retrying the flush")
+        resetFrames()
+        sent.clear()
+        if (subscribed) {
+            watchdogHandler.postDelayed({ flushOnMain() }, ABORT_RETRY_MS)
         }
-        if (index < frames.size) {
-            watchdogHandler.postDelayed(
-                { sendPaced(device, server, characteristic, frames, index) },
-                FRAMES_BURST_PAUSE_MS,
-            )
-        }
+    }
+
+    private fun resetFrames() {
+        frameQueue.clear()
+        frameInFlight = false
+        frameToken += 1
     }
 
     private fun kindOf(payload: ByteArray): String =
@@ -298,6 +340,7 @@ class BleBridgeServer private constructor(context: Context) {
         serviceAdded = false
         subscribed = false
         failedLinkups = 0
+        resetFrames()
         runCatching { advertiser?.stopAdvertising(advertiseCallback) }
         runCatching { gattServer?.close() }
         gattServer = null
@@ -484,6 +527,7 @@ class BleBridgeServer private constructor(context: Context) {
                 subscribed = false
                 reassembler.reset()
                 sent.clear()
+                resetFrames()
                 // Advertising costs power for nothing while the link is up, and the default 30-50 ms
                 // connection interval is far more than a handful of frames every 15 minutes needs.
                 advertising = false
@@ -498,6 +542,8 @@ class BleBridgeServer private constructor(context: Context) {
                 subscribed = false
                 sent.clear()
                 reassembler.reset()
+                resetFrames()
+                subscribeReadyAtMs = 0L
                 if (!wasSubscribed) {
                     // The phone found the device and left without finding the service. Repeated a few
                     // times in a row it is not a flaky link, it is a broken peripheral.
@@ -546,6 +592,7 @@ class BleBridgeServer private constructor(context: Context) {
                 failedLinkups = 0
                 lastLinkupMs = SystemClock.elapsedRealtime()
                 livenessMs = MIN_LIVENESS_MS
+                subscribeReadyAtMs = SystemClock.elapsedRealtime() + SUBSCRIBE_SETTLE_MS
                 Log.i(TAG, "Phone subscribed, flushing the outbox")
                 flush()
                 onPeerConnected?.invoke()
@@ -608,9 +655,17 @@ class BleBridgeServer private constructor(context: Context) {
         const val TAG = "BleBridge"
         const val WATCHDOG_MS = 60_000L
 
-        /** Frames notified back to back before a pause; see [sendPaced]. */
-        private const val FRAMES_PER_BURST = 4
-        private const val FRAMES_BURST_PAUSE_MS = 40L
+        /** Largest body chunk: frame with header stays at 500 bytes, below the dropped 514. */
+        private const val MAX_CHUNK_BYTES = 500 - BleFrames.HEADER_SIZE
+
+        /** One frame per this many milliseconds; see [pumpFrames]. */
+        private const val FRAME_GAP_MS = 150L
+
+        /** Pause after a failed frame before rebuilding the queue from the outbox. */
+        private const val ABORT_RETRY_MS = 2_000L
+
+        /** Let the phone finish enabling notifications after answering its CCCD write. */
+        private const val SUBSCRIBE_SETTLE_MS = 300L
 
         /** Pause before rebuilding the peripheral, so the stack can finish tearing the old one down. */
         private const val RESTART_DELAY_MS = 3_000L

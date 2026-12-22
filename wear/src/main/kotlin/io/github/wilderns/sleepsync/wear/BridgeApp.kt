@@ -15,6 +15,7 @@ import io.github.wilderns.sleepsync.shared.ble.QuietControl
 import io.github.wilderns.sleepsync.shared.ble.QuietReport
 import io.github.wilderns.sleepsync.shared.ble.QuietSync
 import io.github.wilderns.sleepsync.shared.ble.QuietSnapshot
+import io.github.wilderns.sleepsync.wear.dnd.PhoneMirrorDnd
 import io.github.wilderns.sleepsync.shared.ble.ScheduleStamp
 import io.github.wilderns.sleepsync.wear.ble.BleBridgeServer
 import io.github.wilderns.sleepsync.wear.ble.StatusRefresh
@@ -75,6 +76,8 @@ class BridgeApp : Application() {
         registerPowerReceiver()
         startStatusRefresh()
         StatusRefresh.schedule(this)
+        // TEMPORARY (2026-12-21): find what turns auto-rotate back on overnight.
+        AutoRotateProbe.start(this)
     }
 
     /**
@@ -135,8 +138,27 @@ class BridgeApp : Application() {
                     Log.i(TAG, "Quiet sync is off, ignoring the phone state")
                     return
                 }
+                if (!message.dnd && TrackingState.dndActive.value) {
+                    // The session's own sleep DND is active: the phone's "off" (its schedule ending
+                    // at 07:00 or its switch) must not turn off the sleep DND before the night ends.
+                    Log.i(TAG, "Phone quiet off ignored: the session's sleep DND is still on")
+                    return
+                }
+                if (!message.dnd && !PhoneMirrorDnd.isOwned(this)) {
+                    // The watch's DND is its own (bedtime rule or the wearer) — the phone does not
+                    // own it and cannot clear it just because the phone's own DND went off.
+                    Log.i(TAG, "Phone quiet off ignored: the watch's DND is not the phone's mirror")
+                    return
+                }
+                val before = QuietControl.read(this)?.dnd == true
                 QuietControl.apply(this, QuietSnapshot(message.dnd, message.ringerMode)).let { changed ->
                     Log.i(TAG, "Applied the phone quiet state: dnd=${message.dnd} ringer=${message.ringerMode} changed=$changed")
+                }
+                if (message.dnd) {
+                    // Only a DND the phone's "on" turned on is ours to release later.
+                    if (!before) PhoneMirrorDnd.mark(this, true)
+                } else {
+                    PhoneMirrorDnd.mark(this, false)
                 }
                 // Not lastSentQuiet = readQuietKey(): the broadcast this apply triggers must still
                 // report the gated state, otherwise the phone never hears the correction (it sat in
@@ -329,10 +351,12 @@ class BridgeApp : Application() {
     /**
      * The quiet state as the phone may see it, which is not always the raw filter.
      *
-     * The watch's own bedtime rule turns DND on without a sleep session; reporting that raw state let
-     * the phone mirror it and hand it back after the night, so both devices stayed in DND long after
-     * getting up (07:25, seen in the Zen log). DND belongs to the night: it is reported as it is
-     * while a night is tracked, and outside a session only if the phone itself asked for it.
+     * The watch's own bedtime rule (22:00-07:00) and the phone's own 23:00-07:00 schedule turn DND
+     * on without any sleep; reporting the raw filter let both mirror each other and stay in DND
+     * after getting up (Zen log 07:25: manual rule enabler = this app, filter still 2). And while
+     * awake with a still body, the old gate still reported the sleep DND as on. DND belongs to the
+     * night: the watch reports only the sleep DND this session owns, on a night it confirmed
+     * asleep, so a schedule, a manual DND or an awake-but-still body cannot hold the phone silent.
      */
     private fun reportedQuiet(): QuietSnapshot? {
         val actual = QuietControl.read(this) ?: return null
@@ -341,7 +365,8 @@ class BridgeApp : Application() {
         return QuietSnapshot(
             dnd = QuietReport.dndFromWatch(
                 tracking = TrackingState.running.value,
-                actualDnd = actual.dnd,
+                asleep = TrackingState.asleep.value,
+                ownDnd = TrackingState.dndActive.value,
             ),
             ringerMode = actual.ringerMode,
         ).normalized()

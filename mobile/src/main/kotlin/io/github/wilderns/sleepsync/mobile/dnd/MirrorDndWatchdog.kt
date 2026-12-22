@@ -68,6 +68,10 @@ object MirrorDndWatchdog {
             Log.i(TAG, "Mirrored DND kept: the charger window wants it")
             return
         }
+        if (!ChargerDnd.bridgeOwnsDnd(appContext)) {
+            Log.i(TAG, "Mirrored DND kept: the phone's DND is its own, not the bridge's")
+            return
+        }
         // The filter write alone is not enough on a phone where DND sits in the manual rule
         // (Lineage derives it from a silent ringer): the release also lifts the ringer to vibrate,
         // which is what cleared the mirrored DND after the watch's own quiet(dnd=false, ringer=1)
@@ -77,6 +81,7 @@ object MirrorDndWatchdog {
             appContext,
             QuietSnapshot(dnd = false, ringerMode = AudioManager.RINGER_MODE_VIBRATE),
         )
+        ChargerDnd.markBridgeOwned(appContext, false)
         Log.i(
             TAG,
             "Mirrored DND released: the watch has been out of touch for ${STALE_MS / 60_000} min, " +

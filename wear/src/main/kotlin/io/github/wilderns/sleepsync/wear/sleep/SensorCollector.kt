@@ -38,6 +38,8 @@ class SensorCollector(
     private val onMotion: (timestampMs: Long, magnitude: Float) -> Unit,
     private val onSignificantMotion: (timestampMs: Long) -> Unit,
     private val onVendorSleepState: (state: Int) -> Unit = {},
+    /** Hardware pedometer events: a walk is the one signal that cannot be a still, awake body. */
+    private val onStep: (timestampMs: Long, count: Int) -> Unit = { _, _ -> },
 ) : SensorEventListener, TriggerEventListener() {
 
     private val sensorManager = context.getSystemService(SensorManager::class.java)
@@ -52,6 +54,10 @@ class SensorCollector(
 
     private var armed = false
     private var vendorSleepState = Int.MIN_VALUE
+    private var stepSensor: Sensor? = null
+    private var stepCounterSensor: Sensor? = null
+    private var stepRegistered = false
+    private var lastStepCounter: Float? = null
 
     val hasAccelerometer: Boolean get() = accelSensor != null
 
@@ -86,13 +92,48 @@ class SensorCollector(
             Log.w(TAG, "No significant-motion sensor: streaming accelerometer at 1 Hz (streaming=$streaming)")
         }
         registerVendorSleepSensors()
+        registerStepSensor()
         return true
+    }
+
+    /**
+     * The Mobvoi pedometer (`mobvoi_fit_algo_pedometer`) exposes a hardware step detector; it needs
+     * ACTIVITY_RECOGNITION, the same permission the significant-motion trigger needs. It stays
+     * silent while the wearer lies still and fires once per step when they walk, so it costs no
+     * CPU during sleep and gives the morning rise a signal the accelerometer alone cannot provide.
+     */
+    private fun registerStepSensor() {
+        val detector = sensorManager.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR, true)
+            ?: sensorManager.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR)
+        if (detector != null) {
+            stepSensor = detector
+            stepRegistered = sensorManager.registerListener(this, detector, SensorManager.SENSOR_DELAY_NORMAL)
+            Log.i(TAG, "Step detector registered=$stepRegistered (${detector.name.trim()})")
+            return
+        }
+        val counter = sensorManager.getDefaultSensor(Sensor.TYPE_STEP_COUNTER, true)
+            ?: sensorManager.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)
+        if (counter != null) {
+            stepCounterSensor = counter
+            stepRegistered = sensorManager.registerListener(this, counter, SensorManager.SENSOR_DELAY_NORMAL)
+            Log.i(TAG, "No step detector; step counter registered=$stepRegistered (${counter.name.trim()})")
+        } else {
+            Log.w(TAG, "No step detector or step counter on this watch")
+        }
     }
 
     fun stop() {
         running = false
         handler.removeCallbacksAndMessages(null)
         endBurst()
+        if (stepRegistered) {
+            stepSensor?.let { sensorManager.unregisterListener(this, it) }
+            stepCounterSensor?.let { sensorManager.unregisterListener(this, it) }
+            stepRegistered = false
+            stepSensor = null
+            stepCounterSensor = null
+            lastStepCounter = null
+        }
         if (streaming) {
             sensorManager.unregisterListener(this)
             streaming = false
@@ -180,6 +221,19 @@ class SensorCollector(
                 val v = event.values
                 val magnitude = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
                 onMotion(System.currentTimeMillis(), magnitude)
+            }
+            Sensor.TYPE_STEP_DETECTOR -> {
+                val count = event.values.firstOrNull()?.toInt()?.coerceAtLeast(1) ?: 1
+                onStep(System.currentTimeMillis(), count)
+            }
+            Sensor.TYPE_STEP_COUNTER -> {
+                val total = event.values.firstOrNull() ?: return
+                val previous = lastStepCounter
+                lastStepCounter = total
+                if (previous != null) {
+                    val delta = (total - previous).toInt()
+                    if (delta > 0) onStep(System.currentTimeMillis(), delta)
+                }
             }
         }
     }

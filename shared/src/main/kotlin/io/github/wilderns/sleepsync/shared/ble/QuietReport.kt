@@ -7,26 +7,47 @@ package io.github.wilderns.sleepsync.shared.ble
  * watch's own bedtime rule (22:00-07:00) turns DND on without any sleep session: its filter dropped at
  * 07:00 while the phone still held the DND it had mirrored and sent it back, the watch re-applied it
  * (Zen log 07:25, manual rule enabler = this app) and both devices sat in DND long after getting up.
+ * The same loop returned on 22 Dec with the phone's own 23:00-07:00 schedule, a silent ringer and
+ * an awake-but-still detector: the phone stayed in DND until the session ended at 07:55.
  *
- * So the night owns the DND:
- *  - while a night is tracked the watch reports its DND as it is (any DND during sleep is sleep DND);
- *  - outside a session the watch reports DND off: a stale or system-made filter is not sleep DND and
- *    the phone drops the mirrored DND as soon as it hears that;
+ * So the bridge reports one thing only: the sleep DND this session owns, on a night that is actually
+ * asleep. The watch's own scheduled night mode, the phone's scheduled night mode, a manual DND and a
+ * half-awake still body are not reported to each other and cannot keep the other side silent.
+ *  - while a night is tracked, asleep and the session's DND is armed (30 quiet minutes behind it),
+ *    the watch reports DND on;
+ *  - any other state reports DND off, so a mirrored DND is dropped at the wake-up instead of
+ *    outliving the night;
  *  - the phone never sends its DND back to the watch when that DND is the one it mirrored from the
- *    watch, or when the charger window holds it.
+ *    watch, or when the charger window holds it;
+ *  - the phone merges the watch's DND with its own: a DND the phone set by itself (manual or its own
+ *    schedule) is never cleared by a watch "off", and only a DND the bridge asked for is released.
  */
 object QuietReport {
 
-    /**
-     * The DND flag the watch puts in its quiet report: DND is sleep DND only while a night is
-     * tracked. Outside a session the watch's own bedtime rule or a leftover filter is silence for the
-     * phone, which then drops the DND it mirrored. (A manual phone DND is the phone's own business:
-     * the phone merges "watch mirror", "charger window" and its own filter and does not clear a DND
-     * it set by hand when the watch says off.)
-     */
-    fun dndFromWatch(tracking: Boolean, actualDnd: Boolean): Boolean = tracking && actualDnd
+    /** The DND flag the watch puts in its quiet report: only the session's own sleep DND. */
+    fun dndFromWatch(tracking: Boolean, asleep: Boolean, ownDnd: Boolean): Boolean =
+        tracking && asleep && ownDnd
 
     /** Whether the phone may send its quiet state to the watch at all. */
     fun phoneSendsQuiet(dnd: Boolean, chargerHolds: Boolean, mirroredFromWatch: Boolean): Boolean =
         !(dnd && (chargerHolds || mirroredFromWatch))
+
+    /** Whether the current phone DND is the wearer's own (not mirrored, not the charger window). */
+    fun phoneOwnDnd(currentDnd: Boolean, bridgeOwned: Boolean, chargerHolds: Boolean): Boolean =
+        currentDnd && !bridgeOwned && !chargerHolds
+
+    /**
+     * The phone's DND after a watch quiet report: the watch's mirror, the charger window, or a DND
+     * the phone holds by itself. A phone DND that is neither bridge-owned nor charger-held is the
+     * wearer's own (manual switch or the phone's own night schedule) and is left alone.
+     */
+    fun phoneTargetDnd(
+        watchDnd: Boolean,
+        chargerWanted: Boolean,
+        ownDnd: Boolean,
+    ): Boolean = watchDnd || chargerWanted || ownDnd
+
+    /** Ownership of the phone DND after the target was applied: only a bridge-requested DND is ours. */
+    fun phoneBridgeOwnsDnd(watchDnd: Boolean, chargerWanted: Boolean, ownDnd: Boolean): Boolean =
+        !ownDnd && (watchDnd || chargerWanted)
 }

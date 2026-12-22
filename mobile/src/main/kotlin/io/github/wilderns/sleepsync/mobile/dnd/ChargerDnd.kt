@@ -9,6 +9,7 @@ import android.util.Log
 import io.github.wilderns.sleepsync.mobile.data.LiveStateRepository
 import io.github.wilderns.sleepsync.shared.ScheduleWindow
 import io.github.wilderns.sleepsync.shared.ble.QuietControl
+import io.github.wilderns.sleepsync.shared.ble.QuietReport
 import io.github.wilderns.sleepsync.shared.ble.QuietSnapshot
 import io.github.wilderns.sleepsync.shared.ble.QuietSync
 import io.github.wilderns.sleepsync.shared.formatMinuteOfDay
@@ -40,6 +41,11 @@ object ChargerDnd {
     private const val KEY_MIRROR_KNOWN = "mirror_known"
     private const val KEY_MIRROR_DND = "mirror_dnd"
     private const val KEY_MIRROR_RINGER = "mirror_ringer"
+    /**
+     * The phone's DND was turned on by the bridge (watch mirror or charger window), not by the
+     * wearer or the phone's own 23:00-07:00 schedule; only such a DND may be cleared by the bridge.
+     */
+    private const val KEY_BRIDGE_DND = "bridge_dnd"
 
     const val ACTION_ALARM_START = "io.github.wilderns.sleepsync.mobile.CHARGER_DND_START"
     const val ACTION_ALARM_STOP = "io.github.wilderns.sleepsync.mobile.CHARGER_DND_STOP"
@@ -99,14 +105,23 @@ object ChargerDnd {
     /** Whether the phone's DND is being held by the charger schedule (and must not be mirrored). */
     fun holdsDnd(context: Context): Boolean = prefs(context).getBoolean(KEY_APPLIED, false)
 
+    /** Whether the phone's DND belongs to the bridge (watch mirror or charger), not to the phone. */
+    fun bridgeOwnsDnd(context: Context): Boolean = prefs(context).getBoolean(KEY_BRIDGE_DND, false)
+
+    fun markBridgeOwned(context: Context, value: Boolean) {
+        prefs(context).edit().putBoolean(KEY_BRIDGE_DND, value).apply()
+    }
+
     /** Whether the last quiet report from the watch asked for DND (a DND mirrored from the watch). */
     fun mirroredDnd(context: Context): Boolean = readMirror(context)?.dnd == true
 
     /**
      * Applies the quiet state the watch just reported (quiet sync on).
      *
-     * The phone's DND is the watch's DND *or* the charger schedule, whichever asks: a watch on the
-     * charger reports DND off, and that "off" must not undo the charger window.
+     * The phone's DND is the watch's sleep DND, the charger schedule, or a DND the phone holds by
+     * itself (manual or the phone's own "Під час сну" schedule). The watch's "off" only clears a
+     * DND the bridge asked for: a phone DND that is neither bridge-owned nor charger-held is the
+     * wearer's own and survives the night, so the watch cannot silently end the phone's schedule.
      */
     fun onWatchQuiet(context: Context, mirror: QuietSnapshot): Boolean {
         val appContext = context.applicationContext
@@ -114,8 +129,26 @@ object ChargerDnd {
         storeMirror(appContext, state)
         val chargerWanted = wantedNow(appContext)
         if (chargerWanted && !state.dnd) markApplied(appContext, true)
-        val target = QuietSnapshot(dnd = state.dnd || chargerWanted, ringerMode = state.ringerMode)
-        return QuietControl.apply(appContext, target)
+        val current = QuietControl.read(appContext)
+        val beforeDnd = current?.dnd == true
+        val bridgeOwned = bridgeOwnsDnd(appContext)
+        val chargerHolds = holdsDnd(appContext)
+        val ownDnd = QuietReport.phoneOwnDnd(beforeDnd, bridgeOwned, chargerHolds)
+        val targetDnd = QuietReport.phoneTargetDnd(state.dnd, chargerWanted, ownDnd)
+        val changed = QuietControl.apply(
+            appContext,
+            QuietSnapshot(dnd = targetDnd, ringerMode = state.ringerMode),
+        )
+        markBridgeOwned(appContext, QuietReport.phoneBridgeOwnsDnd(state.dnd, chargerWanted, ownDnd))
+        if (ownDnd && !state.dnd) {
+            Log.i(TAG, "Phone DND kept: the wearer's own DND (not mirrored), watch reported off")
+        }
+        Log.i(
+            TAG,
+            "Watch quiet merged: watch=${state.dnd} charger=$chargerWanted own=$ownDnd " +
+                "target=$targetDnd bridgeOwned=${bridgeOwnsDnd(appContext)} changed=$changed",
+        )
+        return changed
     }
 
     /**
@@ -141,16 +174,19 @@ object ChargerDnd {
                     QuietSnapshot(dnd = true, ringerMode = mirror?.ringerMode ?: current.ringerMode),
                 )
                 markApplied(appContext, true)
+                markBridgeOwned(appContext, true)
                 Log.i(TAG, "Phone DND on: watch charging inside ${settings.startLabel}-${settings.endLabel} ($reason)")
             }
             // Otherwise, while something already holds DND (the watch mirror or the user), the
             // charger adds nothing.
             !wanted && held -> {
+                val mirrorDnd = mirror?.dnd == true
                 QuietControl.apply(
                     appContext,
-                    QuietSnapshot(dnd = mirror?.dnd == true, ringerMode = mirror?.ringerMode ?: current.ringerMode),
+                    QuietSnapshot(dnd = mirrorDnd, ringerMode = mirror?.ringerMode ?: current.ringerMode),
                 )
                 markApplied(appContext, false)
+                markBridgeOwned(appContext, mirrorDnd)
                 Log.i(TAG, "Phone DND restored: the charger window no longer asks ($reason)")
             }
             else -> Unit

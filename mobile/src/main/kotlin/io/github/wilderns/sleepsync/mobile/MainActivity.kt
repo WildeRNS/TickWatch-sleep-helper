@@ -608,6 +608,16 @@ private fun SessionCard(session: SleepSession, onDelete: () -> Unit) {
                         )
                     }
                 }
+                // Steps confirmed the wearer was out of bed: the time the night was actually ended.
+                session.gotUpUtcMs?.let { up ->
+                    Text(
+                        text = stringResource(
+                            R.string.session_got_up,
+                            DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(up)),
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
             } else if (!session.hasStages) {
                 Text(
                     text = stringResource(R.string.session_no_sleep),

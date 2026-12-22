@@ -67,6 +67,25 @@ class SleepDetector(
     /** When the firmware first reported its own "awake" code, cleared as soon as it stops saying so. */
     private var vendorAwakeSinceMs: Long? = null
 
+    /** Sticky firmware verdict: the sensor reports on change, so it stays awake until it says otherwise. */
+    private var vendorAwake = false
+
+    /** Hardware step events inside [RISE_BURST_WINDOW_MS], one timestamp per step. */
+    private val stepTimes = ArrayDeque<Long>()
+
+    /** Last proof of being active: a step, a screen in use or a motion trigger. */
+    private var lastActivityMs = 0L
+
+    /** Quiet time before this moment cannot confirm sleep: the wearer just moved or used a screen. */
+    private var awakeEvidenceUntilMs = 0L
+
+    /** First step of the [STEPS_TO_RISE] burst that looked like getting out of bed. */
+    private var riseBurstStartMs: Long? = null
+
+    /** When the wearer was confirmed out of bed after the last wake-up; null when never detected. */
+    var gotUpAtMs: Long? = null
+        private set
+
     /** Current verdict: true once sleep is confirmed, false once waking is confirmed. */
     var asleep: Boolean = false
         private set
@@ -163,12 +182,86 @@ class SleepDetector(
      */
     fun triggerMotion(timestampMs: Long) {
         markRestless(timestampMs)
-        if (!asleep) return
+        // A stir counts as activity for a rise already in progress, but not as awake evidence: a
+        // turning-over in bed must not delay sleep confirmation by three more minutes.
+        if (timestampMs > lastActivityMs) lastActivityMs = timestampMs
+        if (!asleep) {
+            evaluateGotUp(timestampMs)
+            return
+        }
         wakeTriggers.addLast(timestampMs)
         while (wakeTriggers.size > 1 && timestampMs - wakeTriggers.first() > WAKE_TRIGGER_WINDOW_MS) {
             wakeTriggers.removeFirst()
         }
         if (wakeTriggers.size >= WAKE_TRIGGERS_TO_CONFIRM) confirmWake(timestampMs)
+    }
+
+    /**
+     * Hardware pedometer events. A still wrist can be an awake person lying in bed; a walk cannot.
+     *  - while asleep, [STEPS_TO_WAKE] steps within [STEP_WAKE_WINDOW_MS] confirm the wake-up at once
+     *    (no waiting for a second motion trigger or three restless minutes);
+     *  - [STEPS_TO_RISE] steps within [RISE_BURST_WINDOW_MS] mark the start of getting out of bed,
+     *    which [poll] promotes to [gotUpAtMs] once the wearer has stayed up for [RISE_MIN_AWAKE_MS];
+     *  - steps are also awake evidence: quiet minutes after them do not confirm sleep again.
+     */
+    fun noteSteps(count: Int, timestampMs: Long) {
+        if (count <= 0) return
+        if (originMs < 0) {
+            originMs = timestampMs
+            epochIndex = 0
+        }
+        repeat(count.coerceAtMost(MAX_STEPS_PER_EVENT)) { stepTimes.addLast(timestampMs) }
+        trimSteps(timestampMs)
+        noteActivity(timestampMs)
+        if (asleep) {
+            val wakeWindow = stepTimes.filter { timestampMs - it <= STEP_WAKE_WINDOW_MS }
+            if (wakeWindow.size >= STEPS_TO_WAKE) confirmWake(timestampMs)
+        }
+        if (!asleep && awakeSinceMs != null && riseBurstStartMs == null) {
+            val burst = stepTimes.filter { timestampMs - it <= RISE_BURST_WINDOW_MS }
+            if (burst.size >= STEPS_TO_RISE) riseBurstStartMs = burst.first()
+        }
+        evaluateGotUp(timestampMs)
+    }
+
+    /**
+     * The phone or the watch screen was switched on: the wearer is interacting with it, so the
+     * stillness that follows is not falling asleep. Activity after a wake-up also keeps a rise
+     * candidate alive (a breakfast where the phone is in hand).
+     */
+    fun noteScreenActivity(timestampMs: Long) {
+        if (originMs < 0) {
+            originMs = timestampMs
+            epochIndex = 0
+        }
+        noteActivity(timestampMs)
+        evaluateGotUp(timestampMs)
+    }
+
+    private fun noteActivity(timestampMs: Long) {
+        if (timestampMs > lastActivityMs) lastActivityMs = timestampMs
+        val hold = timestampMs + AWAKE_EVIDENCE_HOLD_MS
+        if (hold > awakeEvidenceUntilMs) awakeEvidenceUntilMs = hold
+    }
+
+    private fun trimSteps(nowMs: Long) {
+        while (stepTimes.isNotEmpty() && nowMs - stepTimes.first() > RISE_BURST_WINDOW_MS) {
+            stepTimes.removeFirst()
+        }
+    }
+
+    /**
+     * Promotes a step burst to a confirmed rise when the wearer has stayed up long enough for the
+     * night to be over and is still active. Returning to bed resets [riseBurstStartMs] at the next
+     * confirmed sleep, so a night-time toilet trip never ends the night.
+     */
+    private fun evaluateGotUp(nowMs: Long) {
+        if (asleep || gotUpAtMs != null) return
+        val awakeSince = awakeSinceMs ?: return
+        val burstStart = riseBurstStartMs ?: return
+        if (nowMs - awakeSince < RISE_MIN_AWAKE_MS) return
+        if (nowMs - lastActivityMs > RISE_ACTIVITY_GAP_MS) return
+        gotUpAtMs = maxOf(burstStart, awakeSince)
     }
 
     /**
@@ -178,9 +271,11 @@ class SleepDetector(
      */
     fun noteVendorState(awake: Boolean, timestampMs: Long) {
         if (!awake) {
+            vendorAwake = false
             vendorAwakeSinceMs = null
             return
         }
+        vendorAwake = true
         if (vendorAwakeSinceMs == null) vendorAwakeSinceMs = timestampMs
     }
 
@@ -205,7 +300,19 @@ class SleepDetector(
         quietRunMs = 0
         quietRunStartMs = null
         wakeTriggers.clear()
-        vendorAwakeSinceMs = null
+        // The firmware verdict is sticky on purpose: the sensor speaks only on change, so a still
+        // wrist after this wake-up must not confirm sleep while it still reports "awake".
+    }
+
+    /**
+     * The firmware verdict is sticky, because its sensor reports on change, but not forever: if it
+     * said "awake" at 07:42 and never sends another state, it must not block the sleep of the next
+     * night. After [VENDOR_AWAKE_HOLD_MS] the old verdict is ignored until the sensor speaks again.
+     */
+    private fun vendorAwakeAt(timestampMs: Long): Boolean {
+        if (!vendorAwake) return false
+        val since = vendorAwakeSinceMs ?: return false
+        return timestampMs - since <= VENDOR_AWAKE_HOLD_MS
     }
 
     /**
@@ -215,8 +322,14 @@ class SleepDetector(
     fun poll(nowMs: Long) {
         if (originMs < 0) return
         advanceTo((nowMs - originMs) / epochMs)
-        val awakeSince = vendorAwakeSinceMs ?: return
-        if (asleep && nowMs - awakeSince >= VENDOR_AWAKE_TO_WAKE_MS) confirmWake(nowMs)
+        val awakeSince = vendorAwakeSinceMs
+        if (asleep) {
+            if (awakeSince != null && vendorAwakeAt(nowMs) && nowMs - awakeSince >= VENDOR_AWAKE_TO_WAKE_MS) {
+                confirmWake(nowMs)
+            }
+            return
+        }
+        evaluateGotUp(nowMs)
     }
 
     fun motionCount(): Int = motionSamples.size
@@ -248,7 +361,13 @@ class SleepDetector(
         wakeCount = 0
         awakeSpans.clear()
         wakeTriggers.clear()
+        vendorAwake = false
         vendorAwakeSinceMs = null
+        stepTimes.clear()
+        lastActivityMs = 0L
+        awakeEvidenceUntilMs = 0L
+        riseBurstStartMs = null
+        gotUpAtMs = null
     }
 
     fun buildSession(sessionId: String, startMs: Long, endMs: Long): SleepSession {
@@ -286,6 +405,7 @@ class SleepDetector(
             awakeMs = awakeMs,
             wakeCount = wakeCount,
             awakeSpans = spans,
+            gotUpUtcMs = gotUpAtMs?.coerceIn(startMs, endMs),
         )
     }
 
@@ -355,6 +475,15 @@ class SleepDetector(
         }
         restlessRunMs = 0
         restlessRunStartMs = null
+        if (!asleep && (vendorAwakeAt(epoch.endMs) || epoch.endMs <= awakeEvidenceUntilMs)) {
+            // Steps, a screen in use or the firmware's own awake verdict: stillness right after them
+            // is an awake person lying still, not sleep. Drop the quiet run instead of letting ten
+            // such minutes confirm sleep again at 07:18 (which is how the 22 Dec night stayed asleep
+            // until DND had to be cleared by the end of the session).
+            quietRunMs = 0
+            quietRunStartMs = null
+            return
+        }
         if (quietRunStartMs == null) quietRunStartMs = epoch.startMs
         quietRunMs += epoch.durationMs
         var countedThisEpoch = false
@@ -394,7 +523,10 @@ class SleepDetector(
             quietRunMs = 0
             quietRunStartMs = null
             wakeTriggers.clear()
-            vendorAwakeSinceMs = null
+            riseBurstStartMs = null
+            gotUpAtMs = null
+            // vendorAwakeSinceMs / vendorAwake stay: the firmware verdict is sticky until the sensor
+            // reports another state, and it must keep blocking sleep while it says "awake".
         } else if (asleep) {
             countedThisEpoch = true
         }
@@ -435,5 +567,36 @@ class SleepDetector(
 
         /** How long the firmware's awake code must hold before it ends the night. */
         const val VENDOR_AWAKE_TO_WAKE_MS = 10 * 60_000L
+
+        /** How long a sticky firmware "awake" verdict is trusted when the sensor stays silent. */
+        const val VENDOR_AWAKE_HOLD_MS = 2 * 60 * 60_000L
+
+        /** Steps inside this window while asleep confirm the wake-up immediately. */
+        const val STEP_WAKE_WINDOW_MS = 3 * 60_000L
+
+        /** A still wrist cannot produce this many steps: the wearer is walking, so they are awake. */
+        const val STEPS_TO_WAKE = 12
+
+        /** Steps inside this window after a wake-up look like getting out of bed, not turning over. */
+        const val RISE_BURST_WINDOW_MS = 5 * 60_000L
+        const val STEPS_TO_RISE = 25
+
+        /**
+         * How long the wearer must stay up, still active, before the rise is recorded as getting
+         * up. Ten minutes and not five: a 3 a.m. bathroom trip can produce a 25-step burst and be
+         * awake for five minutes before going back to bed; a rising wearer is still walking or
+         * using a screen ten minutes later, and a bathroom trip has gone quiet and is asleep again
+         * by then (three minutes of hold + ten quiet minutes).
+         */
+        const val RISE_MIN_AWAKE_MS = 10 * 60_000L
+
+        /** A step, motion or screen in use this recently means the rise is still going on. */
+        const val RISE_ACTIVITY_GAP_MS = 4 * 60_000L
+
+        /** Quiet time after a step, motion or screen in use cannot confirm sleep. */
+        const val AWAKE_EVIDENCE_HOLD_MS = 3 * 60_000L
+
+        /** Upper bound for a single counter delta (defends against a sensor replay). */
+        const val MAX_STEPS_PER_EVENT = 64
     }
 }

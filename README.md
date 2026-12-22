@@ -34,12 +34,21 @@ Two apps in one Gradle project:
    |---|---|
    | 10 minutes of continuous quiet (movement std < 0.30 m/s²) | sleep confirmed, onset = start of that quiet stretch |
    | 3 minutes of continuous movement | awake again; shorter stirrings do not split the night |
+   | 12 steps in 3 minutes (`TYPE_STEP_DETECTOR`) or the screen turning on | awake: quiet after steps or a screen no longer confirms sleep |
+   | 25 steps in 5 minutes and 10 minutes awake with fresh activity | "got out of bed": the rise time is recorded in the session, the night ends at once even inside the window |
    | a slice without samples (doze, sensor hiccup) | counts as quiet — an unmoving watch is not evidence of being awake |
 
    Two independent wake signals feed the same conclusion: significant-motion events from the sensor hub
    and the vendor's own sleep sensor reporting the awake state. A single trigger is only a stir — the
-   night continues; either two triggers or about 10 minutes of continuous movement, whichever comes
-   first, finishes the session. Once a confirmed night ends, auto start stays down for 20 minutes
+   night continues; either two triggers or about 10 minutes of continuous movement finishes the
+   session. Steps come from the wakeup `mobvoi_fit_algo_pedometer` sensor, so they fire after Doze too,
+   and `ACTION_SCREEN_ON` catches a watch woken by hand. Getting up is more than waking: after a
+   confirmed wake the detector needs 25 steps in 5 minutes and then 10 minutes awake with activity
+   (a step or the screen) in the last 4 minutes. Ten minutes and not five: a 3 a.m. bathroom trip
+   produces a step burst and a few awake minutes, but ten minutes later the wearer is asleep again
+   (3 minutes of activity hold + 10 quiet minutes), so the rise candidate is cleared and the night
+   continues. A morning rise stays active and is recorded as `gotUpUtcMs`; if the session closes later,
+   the rise time stays in the session. Once a confirmed night ends, auto start stays down for 20 minutes
    instead of restarting a second later, so turning over does not open a second session.
 
    Stages are deliberately not reported: wrist accelerometer data cannot honestly support them, and
@@ -72,7 +81,12 @@ Sessions shorter than 10 minutes are not stored (protection against accidental t
 - **Do not disturb follows detected sleep, not the clock.** The switch in the schedule means "turn
   DND on when sleep is detected": the service keeps DND off at the scheduled start and enables
   `INTERRUPTION_FILTER_NONE` only after `SleepDetector` confirms sleep (~10 minutes of quiet). Waking
-  up, stopping the session or leaving the window restores the previous filter.
+  up, stopping the session, the "I'm awake" button or leaving the window restores the previous filter.
+  DND belongs to the sleep session: the watch tells the phone only about the DND it enabled for sleep
+  and drops it as soon as waking is confirmed, without waiting for the formal end of the session. The
+  system bedtime schedules — "During sleep" on the watch (22:00–07:00) and on the phone (23:00–07:00) —
+  and the user's manual DND are not mirrored between the devices and are not treated as the app's sleep
+  DND, so they cannot hold a foreign DND on or bring it back after waking.
   This needs the notification-policy access (`ACCESS_NOTIFICATION_POLICY`), and **Wear OS has no
   settings screen for it** — `Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS` resolves to
   nothing on the watch. Grant it over adb:
@@ -108,8 +122,9 @@ Sessions shorter than 10 minutes are not stored (protection against accidental t
     awake span to the session that keeps running (`awakeMs`, `wakeCount`), so one night stays one
     session. The first build stopped the night on the first wake-up and turned 12–13 December into
     four sessions — 6, 35, 68 and 412 minutes — which is exactly what this rule removes. The night
-    ends when the window closes, the wearer stops it, the watch goes on the charger, or — outside a
-    schedule, or after the window — the wearer stays awake for 15 minutes in a row;
+    ends when the window closes, the wearer stops it, the watch goes on the charger, a rise is
+    confirmed (see the detector table), or — outside a schedule, or after the window — the wearer stays
+    awake for 15 minutes in a row;
   - **the phone sees the night live**: every start, stop and asleep/awake transition is pushed over the
     BLE bridge as a `state` message and rendered as a "Right now" card — sleeping since 21:14 — without
     waiting for the finished session;
@@ -253,6 +268,14 @@ not need Wi-Fi on, and a night is stored even if the watch never sees a network.
   acknowledges it. "The phone was charging in another room" therefore delays a night instead of
   losing it; the outbox is bounded to 32 messages and the watch keeps at most three sessions with the
   accelerometer series reduced to 360 points.
+- Watch→phone notifications carry **one frame per 150 ms**, and a frame body is capped at **500
+  bytes**. That is not extra caution: on this pair the phone accepted single-frame Settings, Quiet,
+  State and Schedule messages, but a 514-byte frame (exactly the ATT maximum at MTU 517) never
+  arrived — a two-frame session stayed in the outbox forever because `seq=1` came through and
+  `seq=0` did not. `onNotificationSent` is never called on this watch at all, so pacing is a timer
+  rather than a callback; after subscribing the bridge waits 300 ms for the phone client to enable
+  notifications. Verified by reading it back on the phone: `Incoming frame 500B id=… seq=0 total=2`,
+  `63B seq=1`, `Stored the night …`.
 - Quiet sync has a switch of its own, on both devices, and the switch value travels the same bridge
   (`BridgeMessage.Settings`), so it reads the same wherever it is opened. Each side watches
   `ACTION_INTERRUPTION_FILTER_CHANGED` and `RINGER_MODE_CHANGED`, sends its state with an `origin`,

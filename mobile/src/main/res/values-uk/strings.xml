@@ -20,6 +20,7 @@
     <string name="session_in_bed">У ліжку: %1$s</string>
     <string name="session_asleep">Сон: %1$s</string>
     <string name="session_asleep_range">Сон %1$s – %2$s</string>
+    <string name="session_got_up">Встав: %1$s</string>
     <string name="session_no_sleep">За цю сесію сон не виявлено</string>
     <string name="session_wakes">Прокидався %1$d× (%2$s неспання)</string>
     <string name="session_avg_pulse">Середній пульс: %1$d уд/хв</string>

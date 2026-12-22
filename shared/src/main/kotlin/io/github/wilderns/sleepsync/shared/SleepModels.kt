@@ -122,6 +122,11 @@ data class SleepSession(
     val wakeCount: Int = 0,
     /** Where each of those wake-ups happened. */
     val awakeSpans: List<AwakeSpan> = emptyList(),
+    /**
+     * Moment the wearer finally got out of bed, when steps confirmed the rise during the last awake
+     * stretch. Null when no rise was detected (manual stop, older builds).
+     */
+    val gotUpUtcMs: Long? = null,
 ) {
     val durationMs: Long get() = endUtcMs - startUtcMs
 

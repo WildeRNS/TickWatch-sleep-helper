@@ -20,6 +20,7 @@
     <string name="session_in_bed">In bed: %1$s</string>
     <string name="session_asleep">Sleep: %1$s</string>
     <string name="session_asleep_range">Sleep %1$s – %2$s</string>
+    <string name="session_got_up">Got up: %1$s</string>
     <string name="session_no_sleep">No sleep detected in this session</string>
     <string name="session_wakes">Woke up %1$d× (%2$s awake)</string>
     <string name="session_avg_pulse">Average heart rate: %1$d bpm</string>

@@ -23,6 +23,7 @@ import io.github.wilderns.sleepsync.wear.BatteryLevel
 import io.github.wilderns.sleepsync.wear.BridgeApp
 import io.github.wilderns.sleepsync.wear.TrackingState
 import io.github.wilderns.sleepsync.wear.dnd.DndController
+import io.github.wilderns.sleepsync.wear.dnd.PhoneMirrorDnd
 import io.github.wilderns.sleepsync.wear.schedule.ChargingState
 import io.github.wilderns.sleepsync.wear.schedule.ScheduleReceiver
 import io.github.wilderns.sleepsync.wear.schedule.SleepScheduleStore
@@ -65,6 +66,22 @@ class SleepTrackingService : LifecycleService() {
     private var lastLiveStateKey: List<Any?>? = null
     private var motionCount = 0
     private var powerReceiverRegistered = false
+    private var screenReceiverRegistered = false
+
+    /**
+     * A screen switched on is the wearer handling the watch: the stillness after it is not sleep,
+     * and during a morning it keeps a rise candidate alive without needing a single accelerometer
+     * batch (the watch stays quiet on the wrist while the phone is in use).
+     */
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action != Intent.ACTION_SCREEN_ON) return
+            val activeDetector = detector ?: return
+            activeDetector.noteScreenActivity(System.currentTimeMillis())
+            trace("watch screen on (awake evidence)")
+            finishIfGotUp()
+        }
+    }
 
     /**
      * Scope that is not tied to the service lifecycle.
@@ -82,6 +99,9 @@ class SleepTrackingService : LifecycleService() {
      */
     private fun heartbeat() {
         if (!TrackingState.running.value) return
+        // Steps confirmed the morning rise: the wearer is out of bed, so the night ends now instead
+        // of waiting for the 15-minute awake timer or for the sleep window to close.
+        if (finishIfGotUp()) return
         val now = System.currentTimeMillis()
         if (now - lastHeartbeatMs < MIN_HEARTBEAT_GAP_MS) return
         lastHeartbeatMs = now
@@ -93,6 +113,7 @@ class SleepTrackingService : LifecycleService() {
                 "epochs=${activeDetector?.epochCount()}",
         )
         applyDetectedState()
+        if (finishIfGotUp()) return
         // Staying awake inside the window ends the night; stirring inside it does not. Fifteen
         // minutes of confirmed awake time is a morning, three minutes of turning over is not.
         val awakeDetector = detector
@@ -269,6 +290,14 @@ class SleepTrackingService : LifecycleService() {
                 // One trigger is a stir, two within fifteen minutes are a wake-up. The detector decides.
                 newDetector.triggerMotion(ts)
                 applyDetectedState()
+                finishIfGotUp()
+            },
+            onStep = { ts, count ->
+                // Hardware pedometer: the only signal a still, awake body cannot fake. Steps while
+                // asleep confirm the wake-up at once; a step burst after it is the morning rise.
+                newDetector.noteSteps(count, ts)
+                applyDetectedState()
+                finishIfGotUp()
             },
             onMotion = { ts, magnitude ->
                 newDetector.addMotion(ts, magnitude)
@@ -283,6 +312,7 @@ class SleepTrackingService : LifecycleService() {
         // No wake lock here on purpose: the batched wake-up accelerometer wakes the CPU per batch.
         // Holding a PARTIAL_WAKE_LOCK for the whole night kept the device awake and drained it flat.
         registerPowerReceiver()
+        registerScreenReceiver()
         TrackingState.asleep.value = false
         // DND is not applied here on purpose: it belongs to detected sleep, not to the schedule.
         syncDndWithDetection()
@@ -360,15 +390,44 @@ class SleepTrackingService : LifecycleService() {
         if (wasAsleep && !lastAsleep) {
             // A wake-up is recorded, not obeyed. Ending the session here is what split one real night
             // into four: 21:00-21:26, 21:26-22:15, 22:35-00:18, 00:37-07:41. The night now continues
-            // while the wearer is only stirring; heartbeat decides when being awake has lasted long
-            // enough to be a morning (SESSION_END_AWAKE_MS).
+            // while the wearer is only stirring; heartbeat or the morning rise decides when it ends.
             trace("woke up inside the night #${activeDetector.wakeCount}, session continues")
             TrackingState.status.value = getString(R.string.status_awake_tracking)
+            // The wake-up ends the sleep's DND on both sides right here, not at the next heartbeat:
+            // restore the session's own DND and drop a phone-mirrored one the watch was holding.
+            PhoneMirrorDnd.release(this)
+            syncDndWithDetection()
+            (application as? BridgeApp)?.publishQuietNow()
         } else if (!wasAsleep && lastAsleep) {
             trace("fell asleep again, session continues")
             TrackingState.status.value = getString(R.string.status_recording)
+            syncDndWithDetection()
+            (application as? BridgeApp)?.publishQuietNow()
         }
     }
+
+    /**
+     * Ends the night when the detector says the wearer got out of bed: steps after the wake-up,
+     * awake long enough, still active. Returning to bed clears the candidate first, so a night-time
+     * trip to the bathroom does not finish the night.
+     */
+    private fun finishIfGotUp(): Boolean {
+        if (!TrackingState.running.value) return false
+        val activeDetector = detector ?: return false
+        if (activeDetector.asleep) return false
+        val upAt = activeDetector.gotUpAtMs ?: return false
+        val now = System.currentTimeMillis()
+        val awakeMin = activeDetector.awakeTotalMs(now) / 60_000L
+        Log.i(TAG, "Got up at ${clock(upAt)} (awake ${awakeMin} min): finishing the night")
+        trace("got up at ${clock(upAt)}, finishing the night")
+        StopState(this).suppressAutoStartUntil(now + REARM_MINUTES * 60_000L)
+        trace("auto start in $REARM_MINUTES min (not a manual stop)")
+        stopTracking(reason = getString(R.string.status_got_up))
+        return true
+    }
+
+    private fun clock(ms: Long): String =
+        SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(ms))
 
     /**
      * Publishes the current sleep state to Home Assistant.
@@ -482,8 +541,11 @@ class SleepTrackingService : LifecycleService() {
         collector = null
         releaseWakeLock()
         unregisterPowerReceiver()
+        unregisterScreenReceiver()
         DndController(this).restore()
         TrackingState.dndActive.value = false
+        // A DND the phone mirrored onto the watch ends with the night too.
+        PhoneMirrorDnd.release(this)
         TrackingState.running.value = false
         // The night is over, so the DND it owned is over too: tell the phone right away instead of
         // waiting for the next reconnect (the gated report flips without a filter broadcast).
@@ -615,6 +677,31 @@ class SleepTrackingService : LifecycleService() {
         powerReceiverRegistered = false
     }
 
+    /**
+     * ACTION_SCREEN_ON is a system broadcast, hence exported. Registered only while a night runs:
+     * every screen-on on the wrist is the wearer (a glance, an alarm, the morning), while the phone
+     * side sends its own screen-on over the BLE bridge.
+     */
+    private fun registerScreenReceiver() {
+        if (screenReceiverRegistered) return
+        screenReceiverRegistered = runCatching {
+            ContextCompat.registerReceiver(
+                this,
+                screenReceiver,
+                IntentFilter(Intent.ACTION_SCREEN_ON),
+                ContextCompat.RECEIVER_EXPORTED,
+            )
+        }.isSuccess
+        Log.i(TAG, "Watch screen receiver registered=$screenReceiverRegistered")
+    }
+
+    private fun unregisterScreenReceiver() {
+        if (!screenReceiverRegistered) return
+        runCatching { unregisterReceiver(screenReceiver) }
+            .onFailure { Log.w(TAG, "Unable to unregister the screen receiver", it) }
+        screenReceiverRegistered = false
+    }
+
     private fun attachForeground() {
         ServiceCompat.startForeground(
             this,
@@ -715,8 +802,10 @@ class SleepTrackingService : LifecycleService() {
         cancelHeartbeat()
         collector?.stop()
         unregisterPowerReceiver()
+        unregisterScreenReceiver()
         DndController(this).restore()
         TrackingState.dndActive.value = false
+        PhoneMirrorDnd.release(this)
         releaseWakeLock()
         TrackingState.running.value = false
         workScope.cancel()
