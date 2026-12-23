@@ -53,6 +53,7 @@ sealed interface BridgeMessage {
         val sinceUtcMs: Long? = null,
         val minutes: Int = 0,
         val sessionRunning: Boolean = false,
+        val sessionStartedUtcMs: Long? = null,
         val atUtcMs: Long = 0L,
         /** The watch's own charge level, so the phone can show it without its own battery query. */
         val batteryPercent: Int? = null,
@@ -157,6 +158,9 @@ object BleFrames {
 
     const val HEADER_SIZE = 6
 
+    /** A corrupt/forged header cannot make the reassembler allocate an unbounded chunk array. */
+    const val MAX_TOTAL_FRAMES = 4096
+
     /** Smallest usable payload size: default MTU 23 minus the 3-byte ATT header minus our header. */
     const val MIN_CHUNK = 23 - 3 - HEADER_SIZE
 
@@ -195,7 +199,7 @@ object BleFrames {
             val messageId = ((frame[0].toInt() and 0xFF) shl 8) or (frame[1].toInt() and 0xFF)
             val seq = ((frame[2].toInt() and 0xFF) shl 8) or (frame[3].toInt() and 0xFF)
             val total = ((frame[4].toInt() and 0xFF) shl 8) or (frame[5].toInt() and 0xFF)
-            if (total <= 0 || seq >= total) return null
+            if (total <= 0 || total > MAX_TOTAL_FRAMES || seq >= total) return null
 
             // A frame from a different message under the same id: start over instead of mixing bytes,
             // and keep this frame as the first chunk of the new message.

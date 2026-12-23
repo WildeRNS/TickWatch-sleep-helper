@@ -104,7 +104,7 @@ class HomeAssistantClient(private val settings: HomeAssistantSettings) {
                 )
                 else -> null
             }
-        } catch (e: IOException) {
+        } catch (e: Exception) {
             Log.w(TAG, "Cannot read the last night", e)
             null
         }
@@ -159,7 +159,7 @@ class HomeAssistantClient(private val settings: HomeAssistantSettings) {
                 }
                 .orEmpty()
             EntityState(root["state"]?.jsonPrimitive?.content.orEmpty(), attributes)
-        } catch (e: IOException) {
+        } catch (e: Exception) {
             null
         } finally {
             connection.disconnect()
@@ -173,7 +173,7 @@ class HomeAssistantClient(private val settings: HomeAssistantSettings) {
             val code = connection.responseCode
             connection.disconnect()
             if (code in 200..299) Result.Success else Result.Failure("HTTP $code")
-        } catch (e: IOException) {
+        } catch (e: Exception) {
             Result.Failure(e.message ?: e.javaClass.simpleName)
         }
     }
@@ -191,7 +191,7 @@ class HomeAssistantClient(private val settings: HomeAssistantSettings) {
                 PublishMode.STATE -> publishState(asleep, sinceUtcMs, minutes)
                 PublishMode.HELPERS -> publishHelpers(asleep, sinceUtcMs, minutes)
             }
-        } catch (e: IOException) {
+        } catch (e: Exception) {
             Result.Failure(e.message ?: e.javaClass.simpleName)
         }
     }
@@ -245,7 +245,7 @@ class HomeAssistantClient(private val settings: HomeAssistantSettings) {
                 return@withContext Result.Failure("${settings.nightTotalEntity} reported $stored, expected ${values.minutes}")
             }
             Result.Success
-        } catch (e: IOException) {
+        } catch (e: Exception) {
             Result.Failure(e.message ?: e.javaClass.simpleName)
         }
     }
@@ -333,6 +333,9 @@ class HomeAssistantClient(private val settings: HomeAssistantSettings) {
                 val body = connection.inputStream.bufferedReader().use { it.readText() }
                 JSON.parseToJsonElement(body).jsonObject["state"]?.jsonPrimitive?.content
             }
+        } catch (e: Exception) {
+            Log.w(TAG, "Cannot read $entityId", e)
+            null
         } finally {
             connection.disconnect()
         }

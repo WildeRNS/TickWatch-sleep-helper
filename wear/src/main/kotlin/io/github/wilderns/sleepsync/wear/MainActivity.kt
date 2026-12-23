@@ -81,7 +81,7 @@ fun WearApp() {
     val coordinator = remember { ScheduleCoordinator(context) }
     val dnd = remember { DndController(context) }
 
-    var schedule by remember { mutableStateOf(coordinator.current()) }
+    val schedule by TrackingState.schedule.collectAsStateWithLifecycle()
     var pickerTarget by remember { mutableStateOf<TimeTarget?>(null) }
     var dndAccess by remember { mutableStateOf(dnd.hasAccess()) }
     val syncQuiet by QuietSync.enabled.collectAsStateWithLifecycle()
@@ -115,14 +115,14 @@ fun WearApp() {
     }
 
     fun persist(updated: SleepSchedule) {
-        schedule = updated
+        TrackingState.schedule.value = updated
         coordinator.apply(updated)
         scope.launch { coordinator.publish(updated) }
     }
 
     LaunchedEffect(Unit) {
         TrackingState.pendingSessions.value = BleBridgeServer.get(context).pending()
-        schedule = coordinator.current()
+        TrackingState.schedule.value = coordinator.current()
         // A finished night must reach the phone without the wearer hunting for the retry button:
         // delivery is retried as soon as the app is opened and the watch actually runs in foreground.
         if ((TrackingState.pendingSessions.value > 0) && !TrackingState.running.value) {
@@ -289,6 +289,7 @@ fun WearApp() {
                         style = MaterialTheme.typography.bodySmall,
                         textAlign = TextAlign.Center,
                     )
+                    val dndSettingsMissingStatus = stringResource(R.string.status_dnd_settings_missing)
                     val settingsIntent = remember { dnd.settingsIntent() }
                     if (settingsIntent != null) {
                         Button(
@@ -296,7 +297,7 @@ fun WearApp() {
                                 val opened = runCatching { context.startActivity(settingsIntent) }.isSuccess
                                 dndAccess = dnd.hasAccess()
                                 if (!opened) {
-                                    TrackingState.status.value = context.getString(R.string.status_dnd_settings_missing)
+                                    TrackingState.status.value = dndSettingsMissingStatus
                                 }
                             },
                         ) {

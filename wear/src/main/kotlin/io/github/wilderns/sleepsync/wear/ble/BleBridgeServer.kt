@@ -41,6 +41,7 @@ import java.util.UUID
  * removed once the phone acknowledges them, so a night survives a dead battery, a reboot or a walk out
  * of range.
  */
+@SuppressLint("MissingPermission")
 class BleBridgeServer private constructor(context: Context) {
 
     private val appContext = context.applicationContext
@@ -142,6 +143,8 @@ class BleBridgeServer private constructor(context: Context) {
     private val frameQueue = ArrayDeque<ByteArray>()
     private var frameInFlight = false
     private var frameToken = 0
+    /** Guards [frameQueue], [frameInFlight], [frameToken] and [sent] across main/BLE callback threads. */
+    private val frameLock = Any()
 
     /** A fresh subscription is not ready to receive notifications for a moment; see [flushOnMain]. */
     private var subscribeReadyAtMs = 0L
@@ -240,75 +243,102 @@ class BleBridgeServer private constructor(context: Context) {
      */
     fun pending(): Int = outbox.storedCount()
 
+    /**
+     * Runs one [flushOnMain] pass and waits for it on a non-main caller. The fire-and-forget
+     * [flush] only posts to the main handler, so a caller that read [pending] right after it saw
+     * the old count and could stop the service before the flush ran.
+     */
+    fun flushAndWait(timeoutMs: Long = 2_000L) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            flushOnMain()
+            return
+        }
+        val latch = java.util.concurrent.CountDownLatch(1)
+        watchdogHandler.post {
+            try {
+                flushOnMain()
+            } finally {
+                latch.countDown()
+            }
+        }
+        runCatching { latch.await(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS) }
+    }
+
     /** Push whatever is in the outbox to the connected phone, paced as described at [pumpFrames]. */
     fun flush() {
         watchdogHandler.post { flushOnMain() }
     }
 
     private fun flushOnMain() {
-        // Notifications sent before the phone wrote the notify descriptor are dropped without an
-        // error while the entry is already marked as sent: a session flushed at the connect event sat
-        // in the queue for days until something cleared that mark. Wait for the subscription.
-        if (!subscribed) return
-        val wait = subscribeReadyAtMs - SystemClock.elapsedRealtime()
-        if (wait > 0) {
-            // The phone answers the CCCD write, but its client enables notifications a few
-            // milliseconds later; the first frame notified in that gap is dropped silently.
-            watchdogHandler.postDelayed({ flushOnMain() }, wait)
-            return
-        }
-        val server = gattServer ?: return
+        synchronized(frameLock) {
+            // Notifications sent before the phone wrote the notify descriptor are dropped without an
+            // error while the entry is already marked as sent: a session flushed at the connect event
+            // sat in the queue for days until something cleared that mark. Wait for the subscription.
+            if (!subscribed) return
+            val wait = subscribeReadyAtMs - SystemClock.elapsedRealtime()
+            if (wait > 0) {
+                // The phone answers the CCCD write, but its client enables notifications a few
+                // milliseconds later; the first frame notified in that gap is dropped silently.
+                watchdogHandler.postDelayed({ flushOnMain() }, wait)
+                return
+            }
+            val server = gattServer ?: return
 
-        // A 514-byte notification (the ATT maximum at MTU 517) never reaches this phone: frame 0
-        // of the session vanished while frame 1 arrived, retry after retry. 500 bytes is kept by
-        // the controller and still keeps the usual small night to a couple of frames.
-        val chunkSize = minOf(mtu - 3 - BleFrames.HEADER_SIZE, MAX_CHUNK_BYTES)
-            .coerceAtLeast(BleFrames.MIN_CHUNK)
-        var added = false
-        for (entry in outbox.all().filterNot { it.id in sent }) {
-            sent += entry.id
-            val encoded = BleFrames.encode(entry.id, entry.payload, chunkSize)
-            Log.i(TAG, "Queued ${kindOf(entry.payload)} #${entry.id}: ${entry.payload.size} bytes, ${encoded.size} frame(s)")
-            frameQueue.addAll(encoded)
-            added = true
+            // A 514-byte notification (the ATT maximum at MTU 517) never reaches this phone: frame 0
+            // of the session vanished while frame 1 arrived, retry after retry. 500 bytes is kept by
+            // the controller and still keeps the usual small night to a couple of frames.
+            val chunkSize = minOf(mtu - 3 - BleFrames.HEADER_SIZE, MAX_CHUNK_BYTES)
+                .coerceAtLeast(BleFrames.MIN_CHUNK)
+            var added = false
+            for (entry in outbox.all().filterNot { it.id in sent }) {
+                sent += entry.id
+                val encoded = BleFrames.encode(entry.id, entry.payload, chunkSize)
+                Log.i(TAG, "Queued ${kindOf(entry.payload)} #${entry.id}: ${entry.payload.size} bytes, ${encoded.size} frame(s)")
+                frameQueue.addAll(encoded)
+                added = true
+            }
+            if (!added) return
+            Log.i(TAG, "Bridge flushed ${outbox.pendingCount()} message(s)")
+            pumpFrames()
         }
-        if (!added) return
-        Log.i(TAG, "Bridge flushed ${outbox.pendingCount()} message(s)")
-        pumpFrames()
     }
 
     /** Sends the next queued frame, then waits [FRAME_GAP_MS] before the one after it. */
     private fun pumpFrames() {
-        if (frameInFlight) return
-        val device = central
-        val server = gattServer
-        val characteristic = server?.getService(UUID.fromString(BleIds.SERVICE))
-            ?.getCharacteristic(UUID.fromString(BleIds.TO_PHONE))
-        if (device == null || server == null || characteristic == null) {
-            frameQueue.clear()
-            return
+        synchronized(frameLock) {
+            if (frameInFlight) return
+            val device = central
+            val server = gattServer
+            val characteristic = server?.getService(UUID.fromString(BleIds.SERVICE))
+                ?.getCharacteristic(UUID.fromString(BleIds.TO_PHONE))
+            if (device == null || server == null || characteristic == null) {
+                frameQueue.clear()
+                return
+            }
+            val frame = frameQueue.removeFirstOrNull() ?: return
+            frameInFlight = true
+            frameToken += 1
+            val token = frameToken
+            characteristic.value = frame
+            characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+            val accepted = runCatching { server.notifyCharacteristicChanged(device, characteristic, false) }
+                .getOrDefault(false)
+            if (!accepted) {
+                abortFrames("Notify failed")
+                return
+            }
+            watchdogHandler.postDelayed(
+                {
+                    synchronized(frameLock) {
+                        if (frameInFlight && token == frameToken) {
+                            frameInFlight = false
+                            pumpFrames()
+                        }
+                    }
+                },
+                FRAME_GAP_MS,
+            )
         }
-        val frame = frameQueue.removeFirstOrNull() ?: return
-        frameInFlight = true
-        frameToken += 1
-        val token = frameToken
-        characteristic.value = frame
-        characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-        val accepted = runCatching { server.notifyCharacteristicChanged(device, characteristic, false) }
-            .getOrDefault(false)
-        if (!accepted) {
-            abortFrames("Notify failed")
-            return
-        }
-        watchdogHandler.postDelayed(
-            {
-                if (frameInFlight && token == frameToken) {
-                    frameInFlight = false
-                    pumpFrames()
-                }
-            },
-            FRAME_GAP_MS,
-        )
     }
 
     /**
@@ -316,18 +346,26 @@ class BleBridgeServer private constructor(context: Context) {
      * unacknowledged message, so clearing `sent` makes the next flush start from the top.
      */
     private fun abortFrames(reason: String) {
-        Log.w(TAG, "$reason, ${outbox.pendingCount()} message(s) still queued; retrying the flush")
-        resetFrames()
-        sent.clear()
-        if (subscribed) {
-            watchdogHandler.postDelayed({ flushOnMain() }, ABORT_RETRY_MS)
+        synchronized(frameLock) {
+            Log.w(TAG, "$reason, ${outbox.pendingCount()} message(s) still queued; retrying the flush")
+            resetFrames()
+            sent.clear()
+            if (subscribed) {
+                watchdogHandler.postDelayed({ flushOnMain() }, ABORT_RETRY_MS)
+            }
         }
     }
 
     private fun resetFrames() {
-        frameQueue.clear()
-        frameInFlight = false
-        frameToken += 1
+        synchronized(frameLock) {
+            frameQueue.clear()
+            frameInFlight = false
+            frameToken += 1
+        }
+    }
+
+    private fun clearSent() {
+        synchronized(frameLock) { sent.clear() }
     }
 
     private fun kindOf(payload: ByteArray): String =
@@ -346,6 +384,9 @@ class BleBridgeServer private constructor(context: Context) {
         gattServer = null
         advertiser = null
         central = null
+        clearSent()
+        reassembler.reset()
+        resetFrames()
     }
 
     /** Tears the server down and builds it again after a short pause. */
@@ -446,7 +487,7 @@ class BleBridgeServer private constructor(context: Context) {
             // subscribed). Without this the status line and a finished night sit in the queue
             // behind a link that is only missing from memory.
             central = connected.first()
-            sent.clear()
+            clearSent()
             reassembler.reset()
             Log.i(TAG, "Adopted the connected phone without a connect callback")
             onPeerConnected?.invoke()
@@ -454,13 +495,13 @@ class BleBridgeServer private constructor(context: Context) {
         } else if (central != null && !live) {
             Log.w(TAG, "The phone is gone without a disconnect callback, advertising again")
             central = null
-            sent.clear()
+            clearSent()
             reassembler.reset()
         }
         if (subscribed && central != null) {
             // Anything still unacknowledged is retried on every tick: a burst the phone never
             // reassembled must not wait for a link drop to be sent again.
-            sent.clear()
+            clearSent()
             flush()
         }
         // Nothing is connected: make sure the radio is actually advertising. Android has no
@@ -526,7 +567,7 @@ class BleBridgeServer private constructor(context: Context) {
                 central = device
                 subscribed = false
                 reassembler.reset()
-                sent.clear()
+                clearSent()
                 resetFrames()
                 // Advertising costs power for nothing while the link is up, and the default 30-50 ms
                 // connection interval is far more than a handful of frames every 15 minutes needs.
@@ -540,7 +581,7 @@ class BleBridgeServer private constructor(context: Context) {
                 if (central?.address == device.address) central = null
                 val wasSubscribed = subscribed
                 subscribed = false
-                sent.clear()
+                clearSent()
                 reassembler.reset()
                 resetFrames()
                 subscribeReadyAtMs = 0L
@@ -584,8 +625,16 @@ class BleBridgeServer private constructor(context: Context) {
             value: ByteArray,
         ) {
             val enabled = value.contentEquals(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+            val disabled = value.contentEquals(BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE)
             if (responseNeeded) {
-                gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
+                runCatching { gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null) }
+            }
+            if (disabled) {
+                subscribed = false
+                subscribeReadyAtMs = 0L
+                clearSent()
+                resetFrames()
+                return
             }
             if (enabled) {
                 subscribed = true
@@ -609,7 +658,8 @@ class BleBridgeServer private constructor(context: Context) {
             value: ByteArray,
         ) {
             if (responseNeeded) {
-                gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
+                runCatching { gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null) }
+                    .onFailure { Log.w(TAG, "Cannot answer the characteristic write", it) }
             }
             if (characteristic.uuid != UUID.fromString(BleIds.TO_WATCH)) return
             // The old signature is deprecated but still works on the API levels this watch runs.

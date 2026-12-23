@@ -40,6 +40,18 @@ class ScheduleWindowTest {
         val fullDay = SleepSchedule(startMinuteOfDay = at(0), endMinuteOfDay = at(0))
         assertTrue(ScheduleWindow.isWithin(fullDay, at(3)))
         assertTrue(ScheduleWindow.isWithin(fullDay, at(15)))
+        assertEquals(
+            "A full-day window must not schedule its STOP at its own start minute",
+            MINUTES_PER_DAY,
+            ScheduleWindow.minutesUntilWindowEnd(fullDay, at(0)),
+        )
+        assertEquals(
+            MINUTES_PER_DAY,
+            ScheduleWindow.minutesUntilSilentEnd(
+                fullDay.copy(silentStartMinuteOfDay = at(0), silentEndMinuteOfDay = at(0)),
+                at(0),
+            ),
+        )
     }
 
     @Test

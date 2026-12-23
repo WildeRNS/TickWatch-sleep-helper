@@ -104,18 +104,22 @@ class BridgeOutbox(private val prefs: SharedPreferences) {
             Log.e(TAG, "Outbox is corrupted, dropping it", it)
             return emptyList()
         }
-        return stored.mapNotNull { entry ->
+        var dropped = false
+        val valid = stored.mapNotNull { entry ->
             val payload = runCatching { Base64.decode(entry.body, Base64.NO_WRAP) }.getOrNull()
             // A body the peer cannot parse is never acknowledged, so keeping it would block the queue
             // forever and replay the same bytes at every reconnect. Old protocol revisions left exactly
-            // such entries behind.
-            if (payload == null || runCatching { BridgeMessage.decode(payload) }.isFailure) {
+            // such entries behind. decode() returns null rather than throwing, so check the value.
+            if (payload == null || BridgeMessage.decode(payload) == null) {
+                dropped = true
                 Log.w(TAG, "Dropping message ${entry.id}: not a valid bridge message")
                 null
             } else {
                 entry.id to payload
             }
         }
+        if (dropped) write(valid)
+        return valid
     }
 
     private fun write(entries: List<Pair<Int, ByteArray>>, synchronous: Boolean = false) {

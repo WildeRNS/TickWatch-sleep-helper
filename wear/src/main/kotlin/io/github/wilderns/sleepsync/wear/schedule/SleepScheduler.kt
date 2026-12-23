@@ -41,6 +41,24 @@ class SleepScheduler(private val context: Context) {
         applySilentWindow(schedule)
     }
 
+    /**
+     * True when the schedule, clock, charger and StopState all allow an automatic start right now.
+     * Used both by the alarm receiver and by the process-restart path in SleepTrackingService so a
+     * manual stop or the wake-up cooldown survives a sticky restart.
+     */
+    fun canAutoStart(schedule: SleepSchedule = store.load()): Boolean {
+        if (!schedule.enabled) return false
+        val nowMinute = currentMinuteOfDay()
+        if (!ScheduleWindow.isWithin(schedule, nowMinute)) return false
+        if (ChargingState.isCharging(context)) return false
+        val stopState = StopState(context)
+        val now = System.currentTimeMillis()
+        val sinceStartMs = ScheduleWindow.minutesSinceWindowStart(schedule, nowMinute) * MINUTE_MS
+        val stoppedThisWindow = stopState.manualStopAtMs()?.let { it >= now - sinceStartMs } == true
+        if (stoppedThisWindow) return false
+        return stopState.cooldownUntilMs() == null
+    }
+
     private fun applyTrackingWindow(schedule: SleepSchedule) {
         val dnd = DndController(context)
         if (!schedule.enabled) {

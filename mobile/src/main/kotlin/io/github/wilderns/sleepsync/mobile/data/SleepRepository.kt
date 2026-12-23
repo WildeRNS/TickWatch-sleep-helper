@@ -36,60 +36,81 @@ class SleepRepository private constructor(context: Context) {
     }
 
     @Synchronized
-    fun upsert(session: SleepSession) {
+    fun upsert(session: SleepSession): Boolean {
         val current = _sessions.value.filterNot { it.sessionId == session.sessionId } + session
         val sorted = current.sortedByDescending { it.startUtcMs }
+        if (!writeToDisk(sorted)) {
+            Log.e(TAG, "Session ${session.sessionId} was not stored: disk write failed")
+            return false
+        }
         _sessions.value = sorted
-        writeToDisk(sorted)
         Log.i(TAG, "Stored session ${session.sessionId}, ${sorted.size} total")
+        return true
     }
 
     @Synchronized
-    fun remove(sessionId: String) {
+    fun remove(sessionId: String): Boolean {
         val updated = _sessions.value.filterNot { it.sessionId == sessionId }
+        if (!writeToDisk(updated)) return false
         _sessions.value = updated
-        writeToDisk(updated)
+        return true
     }
 
     /** Drops the whole history: the records a night is worth keeping of live only here. */
     @Synchronized
-    fun clear() {
+    fun clear(): Boolean {
         val removed = _sessions.value.size
+        if (!writeToDisk(emptyList())) return false
         _sessions.value = emptyList()
-        writeToDisk(emptyList())
         Log.i(TAG, "Cleared the sleep history: $removed record(s)")
+        return true
     }
 
     private fun readFromDisk(): List<SleepSession> {
-        if (!file.exists()) return emptyList()
-        val parsed = runCatching { json.decodeFromString(listSerializer, file.readText()) }
-            .getOrElse { error ->
-                // The previous write may have been interrupted; the rename temp file holds the newer copy.
-                val recovered = runCatching {
-                    json.decodeFromString(listSerializer, stagingFile.readText())
-                }.getOrNull()
-                if (recovered != null) {
-                    Log.w(TAG, "Session file is unreadable, recovered ${recovered.size} from the staging file", error)
-                } else {
-                    Log.e(TAG, "Session file is corrupted, starting empty", error)
+        val parsed = if (file.exists()) {
+            runCatching { json.decodeFromString(listSerializer, file.readText()) }
+                .onFailure { error ->
+                    Log.e(TAG, "Session file is corrupted, trying the staging file", error)
                 }
-                recovered ?: emptyList()
-            }
-        return parsed.sortedByDescending { it.startUtcMs }
+                .getOrNull()
+        } else {
+            null
+        }
+        if (parsed != null) return parsed.sortedByDescending { it.startUtcMs }
+        // A kill between writing the staging file and renaming it leaves the primary absent or old;
+        // the newer staging copy is the only place the night still exists.
+        val recovered = if (stagingFile.exists()) {
+            runCatching { json.decodeFromString(listSerializer, stagingFile.readText()) }
+                .onSuccess {
+                    Log.w(TAG, "Recovered ${it.size} session(s) from the staging file")
+                    // Promote the recovered copy so a later restart does not lose it again.
+                    stagingFile.renameTo(file)
+                }
+                .getOrNull()
+        } else {
+            null
+        }
+        return recovered.orEmpty().sortedByDescending { it.startUtcMs }
     }
 
-    private fun writeToDisk(sessions: List<SleepSession>) {
-        // writeText() truncates first, so a kill in the middle leaves half a document and every stored
-        // session becomes unreadable. Writing a sibling file and renaming it into place makes the
-        // switch atomic within one directory.
-        val payload = json.encodeToString(listSerializer, sessions)
-        runCatching {
-            stagingFile.writeText(payload)
+    private fun writeToDisk(sessions: List<SleepSession>): Boolean {
+        // Write a sibling first, fsync it, then rename into place: writeText() truncates the primary
+        // first, and a kill mid-write leaves half a JSON document and every stored session unreadable.
+        val payload = json.encodeToString(listSerializer, sessions).toByteArray()
+        return runCatching {
+            java.io.FileOutputStream(stagingFile).use { out ->
+                out.write(payload)
+                out.fd.sync()
+            }
             if (!stagingFile.renameTo(file)) {
-                file.writeText(payload)
+                java.io.FileOutputStream(file).use { out ->
+                    out.write(payload)
+                    out.fd.sync()
+                }
                 stagingFile.delete()
             }
-        }.onFailure { Log.e(TAG, "Failed to write sessions", it) }
+            true
+        }.onFailure { Log.e(TAG, "Failed to write sessions", it) }.getOrDefault(false)
     }
 
     companion object {

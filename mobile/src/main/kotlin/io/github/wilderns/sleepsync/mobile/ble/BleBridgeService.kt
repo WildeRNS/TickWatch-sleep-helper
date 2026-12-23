@@ -172,7 +172,11 @@ class BleBridgeService : Service() {
         scope.cancel()
         receiver?.let { runCatching { unregisterReceiver(it) } }
         receiver = null
-        BleBridgeClient.get(this).setListener(null)
+        val client = BleBridgeClient.get(this)
+        client.setListener(null)
+        // Do not leave a scanning/GATT client running with no listener: onFrame would no longer ack
+        // (it refuses without a listener), but the radio and retry loop would still run for nobody.
+        client.stop()
         super.onDestroy()
     }
 
@@ -182,7 +186,7 @@ class BleBridgeService : Service() {
                 val live = LiveSleepState(
                     sessionRunning = message.sessionRunning,
                     asleep = message.asleep,
-                    sessionStartedUtcMs = null,
+                    sessionStartedUtcMs = message.sessionStartedUtcMs,
                     asleepSinceUtcMs = message.sinceUtcMs,
                     updatedAtUtcMs = message.atUtcMs.takeIf { it > 0 } ?: System.currentTimeMillis(),
                     batteryPercent = message.batteryPercent,
@@ -195,7 +199,6 @@ class BleBridgeService : Service() {
                     wakeResetJob?.cancel()
                 }
                 LiveStateRepository.get(this).update(live)
-                HomeAssistantPublisher.get(this).onState(live)
                 Log.i(TAG, "Watch state: asleep=${message.asleep} minutes=${message.minutes}")
                 // Every heartbeat from the watch is answered with the current screen state: that is
                 // how the watch knows whether the wearer is still awake in bed with the phone.
@@ -208,13 +211,11 @@ class BleBridgeService : Service() {
 
             is BridgeMessage.Session -> {
                 val session = BridgeJson.decodeSession(message.payload)
-                if (session == null) {
-                    Log.w(TAG, "Cannot decode a session from the watch")
-                } else {
-                    SleepRepository.get(this).upsert(session)
-                    HomeAssistantPublisher.get(this).onSession(session)
-                    Log.i(TAG, "Stored the night ${session.sessionId}")
-                }
+                    ?: throw IllegalStateException("Cannot decode the session from the watch")
+                val stored = SleepRepository.get(this).upsert(session)
+                if (!stored) throw java.io.IOException("Cannot persist session ${session.sessionId}")
+                HomeAssistantPublisher.get(this).onSession(session)
+                Log.i(TAG, "Stored the night ${session.sessionId}")
             }
 
             is BridgeMessage.Quiet -> {
@@ -255,6 +256,8 @@ class BleBridgeService : Service() {
                 }
                 ScheduleStamp.mark(this, message.atUtcMs)
                 SettingsRepository.get(this).onRemoteState(message.schedule)
+                // The watch applied our edit; its confirmation clears the phone's "not synced" marker.
+                SettingsRepository.get(this).markSynced()
                 Log.i(TAG, "Schedule applied from the watch: ${message.schedule.startLabel}-${message.schedule.endLabel}")
             }
 

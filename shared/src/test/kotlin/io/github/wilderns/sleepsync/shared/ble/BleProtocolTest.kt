@@ -169,4 +169,25 @@ class BleProtocolTest {
         assertNull(BridgeMessage.decode("""{"kind":"unknown"}""".toByteArray()))
         assertTrue(BridgeMessage.decode("{}".toByteArray()) == null)
     }
+
+    @Test
+    fun `a corrupted frame header claiming too many frames is ignored`() {
+        val frame = ByteArray(BleFrames.HEADER_SIZE)
+        frame[4] = 0x7f.toByte()
+        frame[5] = 0xff.toByte()
+        val reassembler = BleFrames.Reassembler()
+        assertNull(reassembler.feed(frame))
+    }
+
+    @Test
+    fun `a watch state carries the session start across the wire`() {
+        val state = BridgeMessage.State(
+            asleep = false,
+            sessionRunning = true,
+            sessionStartedUtcMs = 123_456L,
+            atUtcMs = 1L,
+        )
+        val decoded = BridgeMessage.decode(BridgeMessage.encode(state)) as BridgeMessage.State
+        assertEquals(123_456L, decoded.sessionStartedUtcMs)
+    }
 }

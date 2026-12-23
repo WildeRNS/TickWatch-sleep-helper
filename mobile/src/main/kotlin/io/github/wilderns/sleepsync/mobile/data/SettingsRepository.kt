@@ -37,6 +37,7 @@ class SettingsRepository private constructor(context: Context) {
     }
 
     /** Local edit from the UI: persisted immediately, synced separately. */
+    @Synchronized
     fun updateLocal(schedule: SleepSchedule) {
         _schedule.value = schedule
         prefs.edit()
@@ -47,6 +48,7 @@ class SettingsRepository private constructor(context: Context) {
     }
 
     /** State reported by the watch — it wins over the local copy. */
+    @Synchronized
     fun onRemoteState(schedule: SleepSchedule) {
         _schedule.value = schedule
         prefs.edit()
@@ -57,6 +59,7 @@ class SettingsRepository private constructor(context: Context) {
     }
 
     /** Marks the local copy as confirmed once the bridge reports the watch took it. */
+    @Synchronized
     fun markSynced() {
         prefs.edit().putBoolean(KEY_SYNCED, true).apply()
         _synced.value = true

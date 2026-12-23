@@ -42,9 +42,13 @@ object ScheduleWindow {
         if (isWithin(schedule, nowMinuteOfDay)) 0
         else minutesUntil(nowMinuteOfDay, schedule.startMinuteOfDay)
 
-    /** Minutes until the current window ends (0 if the window is not active). */
+    fun isWithinWindow(schedule: SleepSchedule, nowMinuteOfDay: Int): Boolean =
+        isWithin(schedule, nowMinuteOfDay)
+
+    /** Minutes until the current window ends; a whole-day window ends after 24 h, not at its own start. */
     fun minutesUntilWindowEnd(schedule: SleepSchedule, nowMinuteOfDay: Int): Int =
         if (!isWithin(schedule, nowMinuteOfDay)) 0
+        else if (normalize(schedule.startMinuteOfDay) == normalize(schedule.endMinuteOfDay)) MINUTES_PER_DAY
         else minutesUntil(nowMinuteOfDay, schedule.endMinuteOfDay)
 
     /** Minutes elapsed since the current tracking window started; 0 when it is not active. */
@@ -61,8 +65,12 @@ object ScheduleWindow {
         if (isWithinSilent(schedule, nowMinuteOfDay)) 0
         else minutesUntil(nowMinuteOfDay, schedule.silentStartMinuteOfDay)
 
-    /** Minutes until the silent window ends; 0 if it is not active. */
+    /** Minutes until the silent window ends; a whole-day window ends after 24 h. */
     fun minutesUntilSilentEnd(schedule: SleepSchedule, nowMinuteOfDay: Int): Int =
         if (!isWithinSilent(schedule, nowMinuteOfDay)) 0
-        else minutesUntil(nowMinuteOfDay, schedule.silentEndMinuteOfDay)
+        else if (normalize(schedule.silentStartMinuteOfDay) == normalize(schedule.silentEndMinuteOfDay)) {
+            MINUTES_PER_DAY
+        } else {
+            minutesUntil(nowMinuteOfDay, schedule.silentEndMinuteOfDay)
+        }
 }

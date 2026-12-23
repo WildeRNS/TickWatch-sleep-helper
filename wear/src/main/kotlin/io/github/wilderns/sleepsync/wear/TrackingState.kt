@@ -36,7 +36,4 @@ object TrackingState {
 
     /** Last live state published to the phone; the bridge re-sends it after a reconnect. */
     val liveBridgeState = MutableStateFlow<BridgeMessage.State?>(null)
-
-    /** Last Home Assistant publish, shown on the watch so a silent failure is still visible. */
-    val haStatus = MutableStateFlow<String?>(null)
 }

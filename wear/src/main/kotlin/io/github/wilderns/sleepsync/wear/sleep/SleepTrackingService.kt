@@ -10,6 +10,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.os.BatteryManager
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -66,6 +68,8 @@ class SleepTrackingService : LifecycleService() {
     private var motionCount = 0
     private var powerReceiverRegistered = false
     private var screenReceiverRegistered = false
+    private var stopping = false
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     /**
      * A screen switched on is the wearer handling the watch: the stillness after it is not sleep,
@@ -102,6 +106,12 @@ class SleepTrackingService : LifecycleService() {
         // of waiting for the 15-minute awake timer or for the sleep window to close.
         if (finishIfGotUp()) return
         val now = System.currentTimeMillis()
+        if (now - sessionStartedAt >= MAX_SESSION_MS) {
+            trace("maximum session length reached, finishing the night")
+            StopState(this).suppressAutoStartUntil(now + REARM_MINUTES * 60_000L)
+            stopTracking(reason = getString(R.string.status_sleep_finished))
+            return
+        }
         if (now - lastHeartbeatMs < MIN_HEARTBEAT_GAP_MS) return
         lastHeartbeatMs = now
         val activeDetector = detector
@@ -128,8 +138,9 @@ class SleepTrackingService : LifecycleService() {
                 return
             }
         }
-        // Keeps the Home Assistant minute counter fresh without publishing on every heartbeat.
-        if (TrackingState.running.value) publishDetectedState()
+        // The live state is also refreshed on every heartbeat so the phone's "asleep for N min"
+        // stays current even when no sensor event happened.
+        if (TrackingState.running.value) publishLiveState()
         // A state that never reached Home Assistant gets another chance while the service runs.
         syncDndWithDetection()
         reassertDndIfOverridden()
@@ -182,11 +193,11 @@ class SleepTrackingService : LifecycleService() {
     }
 
     /**
-     * Appends one line to a small file in the app's private storage.
+     * Appends one line through the asynchronous [SleepTrace] writer.
      *
      * Logcat is a ring buffer in RAM: overnight, on a watch nobody can reach over Wi-Fi, it may be
-     * recycled before anyone reads it. A file survives, and it is the only way to see afterwards how
-     * the battery actually behaved.
+     * recycled before anyone reads it. The external trace file survives; the worker thread keeps
+     * file I/O off the sensor/main thread.
      */
     private fun trace(message: String) {
         SleepTrace.log(this, message)
@@ -208,7 +219,6 @@ class SleepTrackingService : LifecycleService() {
         applyDetectedState()
         finishIfGotUp()
     }
-
     private val powerReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
@@ -251,11 +261,10 @@ class SleepTrackingService : LifecycleService() {
             }
             ACTION_FLUSH -> flushAndStop()
             else -> {
-                // System restart without an intent: resume only if the sleep window is open now.
+                // System restart without an intent: resume only if the sleep window is still open,
+                // the watch is not charging, and the wearer has not manually stopped this window.
                 val schedule = SleepScheduleStore(this).load()
-                val inWindow = schedule.enabled &&
-                    ScheduleWindow.isWithin(schedule, SleepScheduler.currentMinuteOfDay())
-                if (inWindow && !ChargingState.isCharging(this)) {
+                if (SleepScheduler(this).canAutoStart(schedule)) {
                     startTracking(auto = true)
                 } else {
                     shutdown()
@@ -268,6 +277,10 @@ class SleepTrackingService : LifecycleService() {
 
     private fun startTracking(auto: Boolean) {
         if (TrackingState.running.value) return
+        if (stopping) {
+            Log.i(TAG, "Start ignored: the previous session is still finishing")
+            return
+        }
         if (!auto) StopState(this).clear()
         attachForeground()
 
@@ -322,6 +335,16 @@ class SleepTrackingService : LifecycleService() {
         )
         collector = newCollector
         val started = newCollector.start()
+        if (!started) {
+            Log.w(TAG, "Refusing to track: no active motion source (permissions or sensor missing)")
+            newCollector.stop()
+            collector = null
+            detector = null
+            TrackingState.running.value = false
+            TrackingState.status.value = getString(R.string.status_no_accelerometer)
+            shutdown()
+            return
+        }
 
         // No wake lock here on purpose: the batched wake-up accelerometer wakes the CPU per batch.
         // Holding a PARTIAL_WAKE_LOCK for the whole night kept the device awake and drained it flat.
@@ -335,8 +358,6 @@ class SleepTrackingService : LifecycleService() {
         TrackingState.startedAtMs.value = sessionStartedAt
         lastLiveStateKey = null
         publishLiveState()
-        // Tell Home Assistant the night began: state off until the detector confirms sleep.
-        publishHa(false, null, 0)
         lastHeartbeatMs = 0L
         dndReasserts = 0
         heartbeat()
@@ -399,7 +420,6 @@ class SleepTrackingService : LifecycleService() {
         )
         trace("detected asleep=$lastAsleep")
         publishLiveState()
-        publishDetectedState()
 
         if (wasAsleep && !lastAsleep) {
             // A wake-up is recorded, not obeyed. Ending the session here is what split one real night
@@ -444,23 +464,9 @@ class SleepTrackingService : LifecycleService() {
         SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(ms))
 
     /**
-     * Publishes the current sleep state to Home Assistant.
-     *
-     * Goes out from the watch itself: with no Wear OS companion on the phone there is no Data Layer
-     * node, so the phone never learns about the night anyway.
+     * Publishes the live state to [publishLiveState] — the only sleep-state output of the watch now
+     * that the phone owns the Home Assistant connection over the BLE bridge.
      */
-    private fun publishHa(asleep: Boolean, sinceUtcMs: Long?, minutes: Int) {
-    }
-
-    /** Mirrors the detector's verdict into [publishHa]. */
-    private fun publishDetectedState() {
-        val activeDetector = detector
-        val asleep = activeDetector?.asleep == true || lastAsleep
-        val since = if (asleep) activeDetector?.asleepSinceMs else null
-        val minutes = if (asleep && since != null) ((System.currentTimeMillis() - since) / 60_000L).toInt() else 0
-        publishHa(asleep, since, minutes)
-    }
-
     /** Sends the live state to the phone, but only when it actually differs from the last one. */
     private fun publishLiveState() {
         val activeDetector = detector
@@ -489,6 +495,7 @@ class SleepTrackingService : LifecycleService() {
             sinceUtcMs = since,
             minutes = if (asleep && since != null) ((System.currentTimeMillis() - since) / 60_000L).toInt() else 0,
             sessionRunning = running,
+            sessionStartedUtcMs = if (running) TrackingState.startedAtMs.value else null,
             atUtcMs = state.updatedAtUtcMs,
             batteryPercent = battery,
             charging = charging,
@@ -544,6 +551,8 @@ class SleepTrackingService : LifecycleService() {
     }
 
     private fun stopTracking(reason: String? = null) {
+        if (stopping) return
+        stopping = true
         // A stop without a reason comes from the UI: remember it so the schedule does not restart
         // tracking immediately inside the same window.
         if (reason == null) StopState(this).markManualStop()
@@ -566,13 +575,9 @@ class SleepTrackingService : LifecycleService() {
         (application as? BridgeApp)?.publishQuietNow()
         TrackingState.startedAtMs.value = null
         // Clear the detector first: the live state must not claim "asleep" for a finished session.
-        val finishedAsleep = lastAsleep
-        val finishedSince = if (finishedAsleep) detector?.asleepSinceMs else null
-        val finishedMinutes = if (finishedSince != null) ((System.currentTimeMillis() - finishedSince) / 60_000L).toInt() else 0
         detector = null
         lastAsleep = false
         publishLiveState()
-        publishHa(false, null, finishedMinutes)
         if (activeDetector != null && wasRunning) {
             val startedAt = sessionStartedAt
             workScope.launch {
@@ -610,7 +615,11 @@ class SleepTrackingService : LifecycleService() {
         // so "queued" and "sent" are decided by the phone's answer rather than by a local write.
         val bridge = BleBridgeServer.get(this)
         runCatching {
-            bridge.send(BridgeMessage.Session(payload = BridgeJson.encodeSession(session)))
+            // The outbox has to reach disk before this service shuts down and the process may die.
+            bridge.send(
+                BridgeMessage.Session(payload = BridgeJson.encodeSession(session)),
+                synchronous = true,
+            )
         }.onFailure { Log.w(TAG, "Cannot hand the session to the bridge", it) }
         TrackingState.pendingSessions.value = bridge.pending()
         TrackingState.status.value = getString(R.string.status_queued)
@@ -656,9 +665,10 @@ class SleepTrackingService : LifecycleService() {
             Log.i(TAG, "Flush: $pending queued")
             acquireWakeLock(SEND_WAKE_LOCK_MS)
             val left = try {
-                // Asking the bridge to flush is the whole retry: it pushes the outbox and the phone's
-                // acknowledgements shrink it, so the count comes from the same place it is stored.
-                bridge.flush()
+                // Ask the bridge to flush on its main handler and wait for that pass: calling the
+                // fire-and-forget flush() and reading pending() immediately reported "0 sent" and let
+                // flushAndStop destroy the service before the flush had run.
+                bridge.flushAndWait()
                 bridge.pending()
             } finally {
                 releaseWakeLock()
@@ -680,7 +690,7 @@ class SleepTrackingService : LifecycleService() {
             addAction(Intent.ACTION_POWER_CONNECTED)
             addAction(Intent.ACTION_POWER_DISCONNECTED)
         }
-        ContextCompat.registerReceiver(this, powerReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        ContextCompat.registerReceiver(this, powerReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
         powerReceiverRegistered = true
     }
 
@@ -817,6 +827,7 @@ class SleepTrackingService : LifecycleService() {
         collector?.stop()
         unregisterPowerReceiver()
         unregisterScreenReceiver()
+        mainHandler.removeCallbacksAndMessages(null)
         DndController(this).restore()
         TrackingState.dndActive.value = false
         PhoneMirrorDnd.release(this)
@@ -833,7 +844,10 @@ class SleepTrackingService : LifecycleService() {
 
         /** Phone screen report from the bridge; the detector uses it only while a night runs. */
         fun onPhoneScreen(screenOn: Boolean, atUtcMs: Long) {
-            serviceInstance?.handlePhoneScreen(screenOn, atUtcMs)
+            val service = serviceInstance ?: return
+            // GATT callbacks arrive on a Binder thread; the detector and sensor callbacks live on the
+            // main thread, so marshal the report there instead of mutating the detector concurrently.
+            service.mainHandler.post { service.handlePhoneScreen(screenOn, atUtcMs) }
         }
 
         const val ACTION_START = "io.github.wilderns.sleepsync.wear.START"

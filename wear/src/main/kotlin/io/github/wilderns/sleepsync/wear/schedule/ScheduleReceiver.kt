@@ -66,17 +66,16 @@ class ScheduleReceiver : BroadcastReceiver() {
         val schedule = SleepScheduler.currentSchedule(context)
         val inWindow = schedule.enabled &&
             ScheduleWindow.isWithin(schedule, SleepScheduler.currentMinuteOfDay())
-
-        when {
-            !inWindow -> SleepScheduler(context).applyCurrentState()
-            ChargingState.isCharging(context) -> {
-                TrackingState.charging.value = true
-                TrackingState.status.value = context.getString(R.string.status_charging_refused)
-                Log.i(TAG, "Skipping auto start: the watch is charging")
-                SleepScheduler(context).applyCurrentState()
-            }
-            else -> SleepTrackingService.startAuto(context)
+        if (!inWindow) {
+            SleepScheduler(context).applyCurrentState()
+            return
         }
+        if (!SleepScheduler(context).canAutoStart(schedule)) {
+            Log.i(TAG, "Skipping auto start: charging, manual stop or wake-up cooldown")
+            SleepScheduler(context).applyCurrentState()
+            return
+        }
+        SleepTrackingService.startAuto(context)
     }
 
     private companion object {

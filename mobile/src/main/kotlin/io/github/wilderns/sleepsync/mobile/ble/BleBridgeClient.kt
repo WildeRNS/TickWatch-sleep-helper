@@ -42,6 +42,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
  * messages the caller hands over while the link is down wait in [BridgeOutbox] and leave it only when
  * the watch acknowledges them.
  */
+@SuppressLint("MissingPermission")
 class BleBridgeClient private constructor(context: Context) {
 
     private val appContext = context.applicationContext
@@ -105,10 +106,10 @@ class BleBridgeClient private constructor(context: Context) {
                     gatt = null
                     subscribed = false
                     linked.value = false
-                    sent.clear()
                     transmit = null
                     reassembler.reset()
                     synchronized(writeLock) {
+                        sent.clear()
                         writing = false
                         writeRefusals = 0
                         writeQueue.clear()
@@ -211,9 +212,22 @@ class BleBridgeClient private constructor(context: Context) {
     fun stop() {
         runCatching { scanner?.stopScan(scanCallback) }
         scanning = false
-        runCatching { gatt?.close() }
+        val connection = gatt
         gatt = null
+        subscribed = false
+        linked.value = false
+        transmit = null
+        reassembler.reset()
+        synchronized(writeLock) {
+            sent.clear()
+            writing = false
+            writeRefusals = 0
+            failedWrites = 0
+            writeQueue.clear()
+        }
         handler.removeCallbacksAndMessages(null)
+        runCatching { connection?.disconnect() }
+        runCatching { connection?.close() }
     }
 
     /** Queue a message for the watch and try to send it now. */
@@ -227,13 +241,16 @@ class BleBridgeClient private constructor(context: Context) {
         val characteristic = transmit ?: return
         if (!subscribed) return
         // Only what has not gone out on this connection: re-encoding the whole outbox on every event
-        // made the two sides acknowledge the same message in a loop.
-        val pending = outbox.all().filterNot { it.id in sent }
-        if (pending.isEmpty()) return
-        pending.forEach { sent += it.id }
-        val frames = pending.flatMap { entry ->
-            BleFrames.encode(entry.id, entry.payload, (mtu - 3 - BleFrames.HEADER_SIZE).coerceAtLeast(BleFrames.MIN_CHUNK))
+        // made the two sides acknowledge the same message in a loop. `sent` is also touched by BLE
+        // callbacks, so select and mark under the same lock as the write queue.
+        val pending = synchronized(writeLock) {
+            outbox.all().filterNot { it.id in sent }.also { selected ->
+                selected.forEach { sent += it.id }
+            }
         }
+        if (pending.isEmpty()) return
+        val chunk = (mtu - 3 - BleFrames.HEADER_SIZE).coerceAtLeast(BleFrames.MIN_CHUNK)
+        val frames = pending.flatMap { entry -> BleFrames.encode(entry.id, entry.payload, chunk) }
         synchronized(writeLock) {
             writeQueue.addAll(frames)
         }
@@ -277,8 +294,14 @@ class BleBridgeClient private constructor(context: Context) {
         subscribed = false
         linked.value = false
         transmit = null
-        sent.clear()
         reassembler.reset()
+        synchronized(writeLock) {
+            sent.clear()
+            writing = false
+            writeRefusals = 0
+            failedWrites = 0
+            writeQueue.clear()
+        }
         if (gatt === connection) gatt = null
         handler.removeCallbacksAndMessages(null)
         runCatching { connection.disconnect() }
@@ -325,17 +348,18 @@ class BleBridgeClient private constructor(context: Context) {
         runCatching { scanner?.stopScan(scanCallback) }
         scanning = false
         Log.i(TAG, "Connecting to ${device.address}")
-        gatt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            device.connectGatt(appContext, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
-        } else {
-            device.connectGatt(appContext, false, gattCallback)
-        }
+        gatt = device.connectGatt(appContext, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
     }
 
     private val gattCallback = object : BluetoothGattCallback() {
 
         @SuppressLint("MissingPermission")
         override fun onConnectionStateChange(connection: BluetoothGatt, status: Int, newState: Int) {
+            // A callback from a retired BluetoothGatt must not tear down the replacement link.
+            if (gatt !== connection) {
+                Log.w(TAG, "Ignoring a connection callback from a retired GATT")
+                return
+            }
             if (newState == BluetoothProfile.STATE_CONNECTED) {
                 attempt = 0
                 // 100-200 ms interval instead of the default 30-50 ms: the bridge carries a handful of
@@ -348,9 +372,9 @@ class BleBridgeClient private constructor(context: Context) {
                 subscribed = false
                 missedServices = 0
                 linked.value = false
-                sent.clear()
                 transmit = null
                 reassembler.reset()
+                synchronized(writeLock) { sent.clear() }
                 runCatching { connection.close() }
                 gatt = null
                 retryLater()
@@ -367,9 +391,20 @@ class BleBridgeClient private constructor(context: Context) {
             subscribed = false
             transmit = null
             linked.value = false
+            // A service-table change invalidates every handle and every id sent on the old handles:
+            // without clearing `sent`, the session that had been marked sent on the old table is
+            // filtered out after the re-subscribe and is never retried.
+            reassembler.reset()
+            synchronized(writeLock) {
+                sent.clear()
+                writing = false
+                writeRefusals = 0
+                failedWrites = 0
+                writeQueue.clear()
+            }
             if (!connection.discoverServices()) {
                 Log.w(TAG, "Cannot rediscover the watch services, dropping the link")
-                runCatching { connection.disconnect() }
+                dropLink(connection)
             }
         }
 
@@ -386,28 +421,55 @@ class BleBridgeClient private constructor(context: Context) {
                 return
             }
             val incoming = service.getCharacteristic(UUID.fromString(BleIds.TO_PHONE))
-            transmit = service.getCharacteristic(UUID.fromString(BleIds.TO_WATCH))
+                ?: run {
+                    missedServices += 1
+                    Log.w(TAG, "The watch bridge service has no notify characteristic")
+                    runCatching { connection.refresh() }
+                    dropLink(connection)
+                    return
+                }
+            val transmitCharacteristic = service.getCharacteristic(UUID.fromString(BleIds.TO_WATCH))
+                ?: run {
+                    missedServices += 1
+                    Log.w(TAG, "The watch bridge service has no write characteristic")
+                    runCatching { connection.refresh() }
+                    dropLink(connection)
+                    return
+                }
+            transmit = transmitCharacteristic
             connection.requestMtu(REQUEST_MTU)
             connection.setCharacteristicNotification(incoming, true)
             val descriptor = incoming.getDescriptor(CCCD)
             if (descriptor == null) {
                 Log.w(TAG, "No notification descriptor")
+                dropLink(connection)
                 return
             }
-            // Both supported devices run API 33+, where only the value-taking overload exists.
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-                Log.w(TAG, "Android 13+ is required for the bridge")
-                return
-            }
-            val status = connection.writeDescriptor(descriptor, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
-            if (status != BluetoothStatusCodes.SUCCESS) {
-                Log.w(TAG, "Cannot subscribe to notifications: $status")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val status = connection.writeDescriptor(descriptor, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+                if (status != BluetoothStatusCodes.SUCCESS) {
+                    Log.w(TAG, "Cannot subscribe to notifications: $status")
+                    dropLink(connection)
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                descriptor.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                @Suppress("DEPRECATION")
+                val started = connection.writeDescriptor(descriptor)
+                if (!started) {
+                    Log.w(TAG, "Cannot subscribe to notifications (legacy API)")
+                    dropLink(connection)
+                }
             }
         }
 
         override fun onMtuChanged(connection: BluetoothGatt, newMtu: Int, status: Int) {
-            mtu = newMtu
-            Log.i(TAG, "MTU is now $newMtu")
+            if (status == BluetoothGatt.GATT_SUCCESS) {
+                mtu = newMtu
+                Log.i(TAG, "MTU is now $newMtu")
+            } else {
+                Log.w(TAG, "MTU request failed with status $status (keeping $mtu)")
+            }
         }
 
         override fun onDescriptorWrite(
@@ -420,8 +482,13 @@ class BleBridgeClient private constructor(context: Context) {
             Log.i(TAG, "Subscribed=$subscribed")
             if (subscribed) {
                 linked.value = true
+                missedServices = 0
                 onPeerConnected?.invoke()
                 flush()
+            } else {
+                // A failed CCCD write leaves the GATT connected but notification-dead; start() would
+                // refuse to scan on a non-null gatt. Retire the link so the retry loop reconnects.
+                dropLink(connection)
             }
         }
 
@@ -488,7 +555,11 @@ class BleBridgeClient private constructor(context: Context) {
         }
         // Ack only after the handler has stored the message: a session the phone could not save must
         // stay in the watch's queue for a retry, not vanish behind an acknowledgement.
-        val handled = runCatching { listener?.invoke(message) }
+        val handler = listener ?: run {
+            Log.w(TAG, "No bridge listener for a message from the watch; leaving it queued")
+            return
+        }
+        val handled = runCatching { handler(message) }
         if (handled.isFailure) {
             Log.w(TAG, "Cannot handle a message from the watch, leaving it queued", handled.exceptionOrNull())
             return

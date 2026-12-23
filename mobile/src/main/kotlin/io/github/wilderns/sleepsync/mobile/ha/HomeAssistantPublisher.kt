@@ -15,6 +15,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Mirrors the watch sleep state into Home Assistant.
@@ -41,6 +43,9 @@ class HomeAssistantPublisher private constructor(context: Context) {
     private var lastNightSignature: String? = store.nightSignature()
 
     private val started = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** All HA writes are serialized: two overlapping sessions/states must not overwrite in random order. */
+    private val publishMutex = Mutex()
 
     /** Start following the live state; safe to call more than once. */
     fun start() {
@@ -74,11 +79,25 @@ class HomeAssistantPublisher private constructor(context: Context) {
      * The last finished night as Home Assistant holds it: the span from falling asleep to finally
      * waking, when each of those happened, and the total detected sleep of that night.
      */
-    private suspend fun publishNight(session: SleepSession, force: Boolean = false) {
+    private suspend fun publishNight(session: SleepSession, force: Boolean = false) =
+        publishMutex.withLock { publishNightLocked(session, force) }
+
+    private suspend fun publishNightLocked(session: SleepSession, force: Boolean = false) {
         val settings = store.settings.value
         if (!settings.enabled || !settings.configured) return
         val signature = NightReport.signature(session)
         if (!force && signature == lastNightSignature) return
+        // A detector session that never confirmed sleep has no "fell asleep" and must not be written
+        // as if the session start were the onset. Older sessions keep the historical fallback.
+        if (session.source == "wear:detector" &&
+            (session.asleepStartUtcMs == null || session.asleepMs <= 0L)
+        ) {
+            lastNightSignature = signature
+            store.setNightSignature(signature)
+            store.setPendingNight(null)
+            Log.i(TAG, "Skipped a night without confirmed sleep: $signature")
+            return
+        }
 
         when (val result = HomeAssistantClient(settings).publishNight(session)) {
             is HomeAssistantClient.Result.Success -> {
@@ -94,25 +113,49 @@ class HomeAssistantPublisher private constructor(context: Context) {
         }
     }
 
-    /** Retry a night that failed to publish; called from [publish], which runs on every live change. */
-    private suspend fun retryPendingNight() {
+    /** Retry a night that failed to publish; the caller already holds [publishMutex]. */
+    private suspend fun retryPendingNightLocked() {
         val pending = store.pendingNight() ?: return
         val session = SleepRepository.get(appContext).sessions.value.firstOrNull { it.sessionId == pending }
         if (session == null) {
             // The night was deleted from the history; there is nothing left to report.
             store.setPendingNight(null)
         } else {
-            publishNight(session, force = true)
+            publishNightLocked(session, force = true)
         }
     }
 
-    private suspend fun publish(state: LiveSleepState?, force: Boolean = false) {
+    /** Retry a live state that failed earlier; the caller already holds [publishMutex]. */
+    private suspend fun retryPendingLiveLocked() {
+        val pending = store.pending() ?: return
+        val settings = store.settings.value
+        if (!settings.enabled || !settings.configured) return
+        when (val result = HomeAssistantClient(settings).publish(pending.asleep, pending.sinceUtcMs, pending.minutes)) {
+            is HomeAssistantClient.Result.Success -> {
+                lastSignature = pending.signature
+                store.setPending(null)
+                Log.i(TAG, "Published the pending live state to Home Assistant: ${pending.signature}")
+            }
+            is HomeAssistantClient.Result.Failure -> {
+                Log.w(TAG, "Retrying the pending live publish failed: ${result.message}")
+            }
+        }
+    }
+
+    private suspend fun publish(state: LiveSleepState?, force: Boolean = false) =
+        publishMutex.withLock { publishLocked(state, force) }
+
+    private suspend fun publishLocked(state: LiveSleepState?, force: Boolean = false) {
         val settings: HomeAssistantSettings = store.settings.value
         if (!settings.enabled || !settings.configured) return
-        retryPendingNight()
+        retryPendingNightLocked()
+        if (state == null) {
+            retryPendingLiveLocked()
+            return
+        }
 
-        val asleep = state?.asleep == true
-        val since = if (asleep) state?.asleepSinceUtcMs else null
+        val asleep = state.asleep
+        val since = if (asleep) state.asleepSinceUtcMs else null
         val minutes = if (asleep && since != null) ((System.currentTimeMillis() - since) / 60_000L).toInt() else 0
 
         // The boolean has to be written on every transition; the minute counter only every quarter of

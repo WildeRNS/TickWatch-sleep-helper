@@ -115,6 +115,7 @@ class BridgeApp : Application() {
                     sinceUtcMs = if (running) snapshot?.sinceUtcMs else null,
                     minutes = minutes,
                     sessionRunning = running,
+                    sessionStartedUtcMs = if (running) TrackingState.startedAtMs.value else null,
                     atUtcMs = System.currentTimeMillis(),
                     // The charge has certainly moved since the snapshot was taken.
                     batteryPercent = BatteryLevel.percent(this),
@@ -184,6 +185,9 @@ class BridgeApp : Application() {
                 ScheduleStamp.mark(this, message.atUtcMs)
                 ScheduleCoordinator(this).apply(message.schedule)
                 TrackingState.schedule.value = message.schedule
+                // Echo the applied copy back so the phone can mark its edit as synced; the equal
+                // stamp is harmless (the phone will not loop it again).
+                sendSchedule()
                 Log.i(TAG, "Schedule applied from the phone: ${message.schedule.startLabel}-${message.schedule.endLabel}")
             }
 

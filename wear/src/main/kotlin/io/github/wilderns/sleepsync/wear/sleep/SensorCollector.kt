@@ -54,6 +54,7 @@ class SensorCollector(
 
     private var armed = false
     private var vendorSleepState = Int.MIN_VALUE
+    private val registeredVendorSensors = ArrayList<Sensor>()
     private var stepSensor: Sensor? = null
     private var stepCounterSensor: Sensor? = null
     private var stepRegistered = false
@@ -81,20 +82,35 @@ class SensorCollector(
         val accel = accelSensor ?: return false.also { Log.w(TAG, "No accelerometer") }
 
         running = true
+        val motionReady: Boolean
         if (significantSensor != null) {
             armed = sensorManager.requestTriggerSensor(this, significantSensor)
             Log.i(
                 TAG,
                 "Significant-motion trigger armed=$armed; accelerometer only inside ${BURST_MS / 1000}s bursts",
             )
+            if (!armed) {
+                // A revoked ACTIVITY_RECOGNITION makes requestTriggerSensor return false without an
+                // exception. Falling back to the 1 Hz stream is better than recording an all-empty
+                // night as sleep, and still lets the user see the no-accelerometer status.
+                streaming = sensorManager.registerListener(this, accel, STREAM_PERIOD_US)
+                Log.w(TAG, "Significant-motion unavailable, streaming accelerometer at 1 Hz (streaming=$streaming)")
+            }
+            motionReady = armed || streaming
         } else {
             streaming = sensorManager.registerListener(this, accel, STREAM_PERIOD_US)
             Log.w(TAG, "No significant-motion sensor: streaming accelerometer at 1 Hz (streaming=$streaming)")
+            motionReady = streaming
         }
         registerVendorSleepSensors()
         registerStepSensor()
-        return true
+        if (!motionReady) {
+            Log.w(TAG, "No motion source is active; refusing to report a night as tracked")
+            stop()
+        }
+        return motionReady
     }
+
 
     /**
      * The Mobvoi pedometer (`mobvoi_fit_algo_pedometer`) exposes a hardware step detector; it needs
@@ -142,6 +158,13 @@ class SensorCollector(
             significantSensor?.let { sensorManager.cancelTriggerSensor(this, it) }
             armed = false
         }
+        // These sensors stay registered for the process if they are not explicitly removed; after a
+        // second session every vendor event would arrive twice and the old collector would stay alive.
+        registeredVendorSensors.forEach { sensor -> sensorManager.unregisterListener(vendorListener, sensor) }
+        registeredVendorSensors.clear()
+        vendorSleepState = Int.MIN_VALUE
+        burstActive = false
+        lastStepCounter = null
     }
 
     override fun onTrigger(event: TriggerEvent) {
@@ -194,6 +217,7 @@ class SensorCollector(
                 sensor,
                 SensorManager.SENSOR_DELAY_NORMAL,
             )
+            if (registered) registeredVendorSensors += sensor
             Log.i(
                 TAG,
                 "Vendor sleep sensor ${sensor.name.trim()} type=$type registered=$registered " +
