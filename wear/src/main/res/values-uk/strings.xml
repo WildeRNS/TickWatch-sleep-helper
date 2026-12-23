@@ -58,5 +58,5 @@
     <!-- Сповіщення foreground-сервісу -->
     <string name="notification_channel_name">Трекінг сну</string>
     <string name="notification_title">Трекінг сну</string>
-    <string name="notification_text">Запис руху й пульсу</string>
+    <string name="notification_text">Відстеження руху й кроків</string>
 </resources>

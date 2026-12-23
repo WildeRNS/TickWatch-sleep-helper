@@ -19,6 +19,9 @@ data class Epoch(
     val durationMs: Long get() = endMs - startMs
 }
 
+/** One confirmed sleep stretch; [endMs] is null while sleep is still confirmed. */
+private data class SleepBlock(val startMs: Long, var endMs: Long? = null)
+
 /**
  * Answers one question only: is the wearer asleep right now?
  *
@@ -41,6 +44,8 @@ data class Epoch(
  */
 class SleepDetector(
     private val epochMs: Long = DEFAULT_EPOCH_MS,
+    /** Event sink for the persistent night trace; tests leave it as a no-op. */
+    private val onEvent: (String) -> Unit = {},
 ) {
     private val motionSamples = ArrayList<MotionSample>(64 * 1024)
     private val epochs = ArrayList<Epoch>()
@@ -78,6 +83,23 @@ class SleepDetector(
 
     /** Quiet time before this moment cannot confirm sleep: the wearer just moved or used a screen. */
     private var awakeEvidenceUntilMs = 0L
+
+    /**
+     * Latest report from the phone. While its screen is on the wearer is using the phone — the
+     * 22→23 Dec night had the app confirm sleep at 23:08 while the phone was actively in use until
+     * 23:29, because phone screen reports only fed the DND gate and never the detector.
+     */
+    private var phoneScreenOn = false
+    private var phoneScreenAtMs = 0L
+
+    /** First phone screen use after the current wake-up; a phone in hand proves a morning rise. */
+    private var phoneUseSinceAwakeMs: Long? = null
+
+    /** Closed sleep stretches of the night; [SleepBlock.endMs] stays null while sleep is confirmed. */
+    private val sleepBlocks = ArrayList<SleepBlock>()
+
+    /** Every confirmed wake-up timestamp, used to count only the wakes after the main onset. */
+    private val wakeTimes = ArrayList<Long>()
 
     /** First step of the [STEPS_TO_RISE] burst that looked like getting out of bed. */
     private var riseBurstStartMs: Long? = null
@@ -193,7 +215,7 @@ class SleepDetector(
         while (wakeTriggers.size > 1 && timestampMs - wakeTriggers.first() > WAKE_TRIGGER_WINDOW_MS) {
             wakeTriggers.removeFirst()
         }
-        if (wakeTriggers.size >= WAKE_TRIGGERS_TO_CONFIRM) confirmWake(timestampMs)
+        if (wakeTriggers.size >= WAKE_TRIGGERS_TO_CONFIRM) confirmWake(timestampMs, "motion triggers")
     }
 
     /**
@@ -215,11 +237,14 @@ class SleepDetector(
         noteActivity(timestampMs)
         if (asleep) {
             val wakeWindow = stepTimes.filter { timestampMs - it <= STEP_WAKE_WINDOW_MS }
-            if (wakeWindow.size >= STEPS_TO_WAKE) confirmWake(timestampMs)
+            if (wakeWindow.size >= STEPS_TO_WAKE) confirmWake(timestampMs, "steps")
         }
         if (!asleep && awakeSinceMs != null && riseBurstStartMs == null) {
             val burst = stepTimes.filter { timestampMs - it <= RISE_BURST_WINDOW_MS }
-            if (burst.size >= STEPS_TO_RISE) riseBurstStartMs = burst.first()
+            if (burst.size >= STEPS_TO_RISE) {
+                riseBurstStartMs = burst.first()
+                onEvent("rise burst start=${riseBurstStartMs} at=$timestampMs")
+            }
         }
         evaluateGotUp(timestampMs)
     }
@@ -237,6 +262,37 @@ class SleepDetector(
         noteActivity(timestampMs)
         evaluateGotUp(timestampMs)
     }
+
+    /**
+     * The phone screen changed state. A screen that stays on is continuous awake evidence: the
+     * phone reports heartbeat states every five minutes, and with [PHONE_SCREEN_STALE_MS] the state
+     * also survives a missed heartbeat, so quiet can never accumulate while the wearer is typing.
+     * A screen off only holds quiet back for the normal [AWAKE_EVIDENCE_HOLD_MS] — putting the
+     * phone down is not falling asleep yet, but it is the usual start of trying to.
+     */
+    fun notePhoneScreen(screenOn: Boolean, timestampMs: Long) {
+        if (originMs < 0) {
+            originMs = timestampMs
+            epochIndex = 0
+        }
+        phoneScreenOn = screenOn
+        phoneScreenAtMs = timestampMs
+        onEvent("phone screen ${if (screenOn) "on" else "off"} at=$timestampMs")
+        if (!asleep) {
+            if (screenOn) {
+                if (awakeSinceMs != null) phoneUseSinceAwakeMs = timestampMs
+                // Anything quiet accumulated while the screen is already in use is not sleep.
+                quietRunMs = 0
+                quietRunStartMs = null
+            }
+            noteActivity(timestampMs)
+        }
+        evaluateGotUp(timestampMs)
+    }
+
+    private fun phoneScreenActiveAt(timestampMs: Long): Boolean =
+        phoneScreenOn && timestampMs >= phoneScreenAtMs &&
+            timestampMs - phoneScreenAtMs <= PHONE_SCREEN_STALE_MS
 
     private fun noteActivity(timestampMs: Long) {
         if (timestampMs > lastActivityMs) lastActivityMs = timestampMs
@@ -258,10 +314,20 @@ class SleepDetector(
     private fun evaluateGotUp(nowMs: Long) {
         if (asleep || gotUpAtMs != null) return
         val awakeSince = awakeSinceMs ?: return
-        val burstStart = riseBurstStartMs ?: return
         if (nowMs - awakeSince < RISE_MIN_AWAKE_MS) return
-        if (nowMs - lastActivityMs > RISE_ACTIVITY_GAP_MS) return
-        gotUpAtMs = maxOf(burstStart, awakeSince)
+        val burstStart = riseBurstStartMs
+        if (burstStart != null && nowMs - lastActivityMs <= RISE_ACTIVITY_GAP_MS) {
+            gotUpAtMs = maxOf(burstStart, awakeSince)
+            onEvent("got up at=$gotUpAtMs via steps burst")
+            return
+        }
+        // Phone in hand after waking: no step burst is needed to know the wearer is up. A brief
+        // toilet trip never stays awake for RISE_MIN_AWAKE_MS, so it cannot promote this.
+        val phoneAt = phoneUseSinceAwakeMs ?: return
+        if (phoneAt >= awakeSince) {
+            gotUpAtMs = phoneAt
+            onEvent("got up at=$gotUpAtMs via phone use (awake since $awakeSince)")
+        }
     }
 
     /**
@@ -285,14 +351,18 @@ class SleepDetector(
      * This does not end the night: the timestamp is remembered as the start of an awake stretch, and
      * a later quiet stretch puts the wearer back to sleep inside the same session.
      */
-    private fun confirmWake(timestampMs: Long) {
+    private fun confirmWake(timestampMs: Long, reason: String) {
         if (!asleep) return
         asleep = false
         asleepUntilMs = timestampMs
         awakeSinceMs = timestampMs
         wakeCount += 1
+        wakeTimes += timestampMs
+        sleepBlocks.lastOrNull()?.let { if (it.endMs == null) it.endMs = timestampMs }
+        onEvent("wake confirmed at=$timestampMs reason=$reason")
         restlessRunMs = 0
         restlessRunStartMs = null
+        phoneUseSinceAwakeMs = null
         // The quiet run belongs to the stretch that just ended. Left running, the next quiet epoch
         // re-confirms sleep at once from a start that long precedes the wake-up: the night of 15→16
         // Dec was stored as 16.4 h asleep in a 10-hour session, with awake spans ending before they
@@ -325,7 +395,7 @@ class SleepDetector(
         val awakeSince = vendorAwakeSinceMs
         if (asleep) {
             if (awakeSince != null && vendorAwakeAt(nowMs) && nowMs - awakeSince >= VENDOR_AWAKE_TO_WAKE_MS) {
-                confirmWake(nowMs)
+                confirmWake(nowMs, "vendor awake 10 min")
             }
             return
         }
@@ -366,6 +436,11 @@ class SleepDetector(
         stepTimes.clear()
         lastActivityMs = 0L
         awakeEvidenceUntilMs = 0L
+        phoneScreenOn = false
+        phoneScreenAtMs = 0L
+        phoneUseSinceAwakeMs = null
+        sleepBlocks.clear()
+        wakeTimes.clear()
         riseBurstStartMs = null
         gotUpAtMs = null
     }
@@ -373,25 +448,68 @@ class SleepDetector(
     fun buildSession(sessionId: String, startMs: Long, endMs: Long): SleepSession {
         val measured = epochs.filter { it.sampleCount > 0 }
         val movementScore = if (measured.isEmpty()) 0f else measured.map { it.movementStd }.average().toFloat()
+        val durationMs = (endMs - startMs).coerceAtLeast(0L)
+        // The night is the first substantial sleep block, not every quiet stretch that happened to
+        // last ten minutes. The 22→23 Dec night opened with a 34-minute still block at 22:13 that
+        // was followed by 56 minutes awake with the phone in hand; treating it as the onset made
+        // every summary start 1.5 hours before the wearer actually fell asleep. The final 7.5-hour
+        // block is the night, so the earlier one is awake-in-bed time, not sleep.
+        val blocks = sleepBlocks.mapNotNull { block ->
+            val rawEnd = block.endMs ?: asleepUntilMs ?: return@mapNotNull null
+            val from = block.startMs.coerceIn(startMs, endMs)
+            val to = rawEnd.coerceIn(startMs, endMs)
+            if (to > from) from to to else null
+        }
+        val mainIndex = if (blocks.isEmpty()) {
+            -1
+        } else {
+            // The first block that can be a night is the night. If the whole recording was shorter
+            // than MAIN_SLEEP_MIN_MS (a nap or a test), the first block stays the night.
+            blocks.indexOfFirst { it.second - it.first >= MAIN_SLEEP_MIN_MS }.let { if (it >= 0) it else 0 }
+        }
+        val mainStart = if (mainIndex >= 0) blocks[mainIndex].first else null
+
         // A night in progress can be finished while the wearer is awake: the open stretch is closed
         // at the session end so "awake, but the night is not over" is measured, not lost.
-        val spans = awakeSpans
+        val rawSpans = awakeSpans
             .map { AwakeSpan(it.startUtcMs.coerceIn(startMs, endMs), it.endUtcMs.coerceIn(startMs, endMs)) }
             .filter { it.endUtcMs > it.startUtcMs }
             .toMutableList()
-        awakeSinceMs?.let { if (endMs > it) spans += AwakeSpan(it.coerceAtLeast(startMs), endMs) }
-        val durationMs = (endMs - startMs).coerceAtLeast(0L)
+        awakeSinceMs?.let { if (endMs > it) rawSpans += AwakeSpan(it.coerceAtLeast(startMs), endMs) }
+        val spans: List<AwakeSpan> = if (mainStart == null) {
+            rawSpans
+        } else {
+            val list = ArrayList<AwakeSpan>()
+            // The first block was not the night: everything from that false onset to the real one
+            // is awake time (the phone was in hand in between), so it replaces the smaller awake
+            // stretches recorded inside it. A main first block adds nothing: going to sleep at the
+            // start of the tracker is latency, not a wake-up, and must not inflate awake time.
+            if (mainIndex > 0) {
+                val falseOnset = blocks.first().first
+                if (mainStart > falseOnset) list += AwakeSpan(falseOnset, mainStart)
+            }
+            rawSpans.forEach { span ->
+                val from = maxOf(span.startUtcMs, mainStart)
+                if (span.endUtcMs > from) list += AwakeSpan(from, span.endUtcMs)
+            }
+            list
+        }
         val awakeMs = spans.sumOf { it.durationMs }
-        val asleepStart = (firstAsleepSinceMs ?: asleepSinceMs)?.coerceIn(startMs, endMs)
-        val asleepEnd = asleepUntilMs?.coerceIn(startMs, endMs)
-        val asleepSpan = if (asleepStart != null && asleepEnd != null) (asleepEnd - asleepStart).coerceAtLeast(0L) else 0L
-        // Sleep total is accumulated per whole slice, while the onset and the wake-up are exact
-        // moments inside slices: without this clamp a wake-up in the middle of a slice left more
-        // sleep than the span between onset and wake-up, and asleep + awake longer than the session.
-        val asleepMs = asleepTotalMs
+        val asleepStart = mainStart?.coerceIn(startMs, endMs)
+        val asleepEnd = if (mainIndex >= 0) blocks.last().second.coerceIn(startMs, endMs) else null
+        val asleepSpan = if (asleepStart != null && asleepEnd != null) {
+            (asleepEnd - asleepStart).coerceAtLeast(0L)
+        } else {
+            0L
+        }
+        // Never more sleep than the asleep span, and asleep + awake must fit in the session.
+        val blockSleep = if (mainIndex >= 0) blocks.drop(mainIndex).sumOf { it.second - it.first } else asleepTotalMs
+        val asleepMs = blockSleep
             .coerceAtMost(asleepSpan)
             .coerceAtMost((durationMs - awakeMs).coerceAtLeast(0L))
             .coerceAtLeast(0L)
+        val wakes = if (mainStart != null) wakeTimes.count { it >= mainStart } else wakeCount
+        val gotUp = gotUpAtMs?.takeIf { mainStart == null || it >= mainStart }?.coerceIn(startMs, endMs)
         return SleepSession(
             sessionId = sessionId,
             startUtcMs = startMs,
@@ -403,9 +521,9 @@ class SleepDetector(
             asleepEndUtcMs = asleepEnd,
             asleepMs = asleepMs,
             awakeMs = awakeMs,
-            wakeCount = wakeCount,
+            wakeCount = wakes,
             awakeSpans = spans,
-            gotUpUtcMs = gotUpAtMs?.coerceIn(startMs, endMs),
+            gotUpUtcMs = gotUp,
         )
     }
 
@@ -457,6 +575,10 @@ class SleepDetector(
         val restless = forcedRestless.remove(epoch.startMs) ||
             (epoch.sampleCount > 0 &&
                 (epoch.movementStd >= AWAKE_MOTION_STD || epoch.maxDeviation >= AWAKE_DEVIATION))
+        onEvent(
+            "epoch t=${epoch.startMs} n=${epoch.sampleCount} std=${(epoch.movementStd * 1000).toInt() / 1000.0} " +
+                "restless=$restless asleepBefore=$asleep quietBefore=${quietRunMs / 1000}s",
+        )
         if (restless) {
             quietRunMs = 0
             quietRunStartMs = null
@@ -466,7 +588,7 @@ class SleepDetector(
             if (asleep && restlessRunMs >= RESTLESS_TO_WAKE_MS) {
                 val wakeAt = restlessRunStartMs ?: epoch.startMs
                 val restlessSoFar = restlessRunMs
-                confirmWake(wakeAt)
+                confirmWake(wakeAt, "restless 3 min")
                 // The restless stretch that confirmed the wake-up is not sleep, and it is counted as
                 // awake time by [awakeTotalMs] from the same timestamp.
                 asleepTotalMs = (asleepTotalMs - restlessSoFar).coerceAtLeast(0)
@@ -475,11 +597,15 @@ class SleepDetector(
         }
         restlessRunMs = 0
         restlessRunStartMs = null
-        if (!asleep && (vendorAwakeAt(epoch.endMs) || epoch.endMs <= awakeEvidenceUntilMs)) {
+        if (!asleep &&
+            (vendorAwakeAt(epoch.endMs) || epoch.endMs <= awakeEvidenceUntilMs ||
+                phoneScreenActiveAt(epoch.endMs))
+        ) {
             // Steps, a screen in use or the firmware's own awake verdict: stillness right after them
             // is an awake person lying still, not sleep. Drop the quiet run instead of letting ten
             // such minutes confirm sleep again at 07:18 (which is how the 22 Dec night stayed asleep
-            // until DND had to be cleared by the end of the session).
+            // until DND had to be cleared by the end of the session). A phone screen that is on
+            // blocks quiet for as long as it keeps reporting (heartbeats every five minutes).
             quietRunMs = 0
             quietRunStartMs = null
             return
@@ -491,31 +617,35 @@ class SleepDetector(
             val quietStart = quietRunStartMs ?: epoch.startMs
             asleep = true
             val awakeFrom = awakeSinceMs
-            // Backdating sleep to the start of the quiet stretch is honest for falling asleep the
-            // first time, and for a re-sleep that began well after a confirmed wake-up. It is not
-            // when the quiet run began at (or before) the very moment sleep was declared over: the
-            // wearer was reported awake for the whole quiet stretch, and moving the onset back
-            // would close a zero-length awake span (dropped), erase that awake time and store the
-            // night as continuous sleep. The night of 19->20 Dec did exactly that: wakeCount 2 with
-            // one span, asleepMs longer than asleepEnd - asleepStart. There sleep starts only now,
-            // the awake stretch runs up to this confirming slice, and the slice itself is awake.
             if (awakeFrom != null && quietStart <= awakeFrom) {
+                // The quiet stretch began at (or before) the very moment sleep was declared over:
+                // the wearer was reported awake for the whole stretch, and moving the onset back
+                // would close a zero-length awake span (dropped), erase that awake time and store
+                // the night as continuous sleep (19->20 Dec). Sleep starts only now.
                 asleepSinceMs = epoch.endMs
                 asleepUntilMs = epoch.endMs
                 if (epoch.endMs > awakeFrom) awakeSpans += AwakeSpan(awakeFrom, epoch.endMs)
             } else {
-                asleepSinceMs = quietStart
-                // The quiet stretch that confirmed sleep is sleep as well, and the reported onset is
-                // its start: counting only from the confirming epoch would lose ten minutes at every
-                // re-sleep. The awake stretch closes where the quiet run began, so the reported
-                // wake-up is only as long as it lasted.
-                asleepTotalMs += quietRunMs - epoch.durationMs
+                // The ten quiet minutes are a confirmation window, not proof that sleep began when
+                // they began: lying in bed awake and still counts. Backdating the onset by the whole
+                // window put 22:05 on a night whose phone was in use until 23:29; only a two-minute
+                // margin before the confirmation is kept, never before the quiet run itself.
+                val onset = maxOf(quietStart, epoch.endMs - ONSET_BACKDATE_MS)
+                asleepSinceMs = onset
+                asleepUntilMs = epoch.endMs
+                // Count the (short) stretch between that onset and the confirmation; the following
+                // slices are counted whole.
+                asleepTotalMs += (epoch.endMs - onset).coerceAtLeast(0L)
                 if (awakeFrom != null) {
-                    val awakeUntil = quietStart.coerceAtLeast(awakeFrom)
+                    val awakeUntil = onset.coerceAtLeast(awakeFrom)
                     if (awakeUntil > awakeFrom) awakeSpans += AwakeSpan(awakeFrom, awakeUntil)
                 }
-                countedThisEpoch = true
             }
+            sleepBlocks += SleepBlock(asleepSinceMs ?: epoch.endMs)
+            onEvent(
+                "sleep confirmed onset=${asleepSinceMs} quietStart=$quietStart " +
+                    "confirm=${epoch.endMs} backdate=${epoch.endMs - (asleepSinceMs ?: epoch.endMs)}ms",
+            )
             awakeSinceMs = null
             if (firstAsleepSinceMs == null) firstAsleepSinceMs = asleepSinceMs
             // A new sleep starts with a clean slate: triggers, vendor codes and the quiet run of the
@@ -525,6 +655,7 @@ class SleepDetector(
             wakeTriggers.clear()
             riseBurstStartMs = null
             gotUpAtMs = null
+            phoneUseSinceAwakeMs = null
             // vendorAwakeSinceMs / vendorAwake stay: the firmware verdict is sticky until the sensor
             // reports another state, and it must keep blocking sleep while it says "awake".
         } else if (asleep) {
@@ -543,6 +674,23 @@ class SleepDetector(
         private const val MAX_EMPTY_EPOCHS = 24L * 60
 
         const val DEFAULT_EPOCH_MS = 60_000L
+
+        /**
+         * How far before the confirming minute the reported onset may lie. The 10-minute quiet run
+         * is the confirmation window; treating all of it as sleep put onset up to 10 minutes early
+         * and, with the phone ignored, hours before the wearer actually fell asleep.
+         */
+        const val ONSET_BACKDATE_MS = 2 * 60_000L
+
+        /**
+         * A sleep block shorter than this is not the nightly sleep: the 22→23 Dec first block lasted
+         * 34 minutes of lying still before a 56-minute awake stretch. The first block at least this
+         * long is the night; shorter early blocks before it are not reported as sleep.
+         */
+        const val MAIN_SLEEP_MIN_MS = 90 * 60_000L
+
+        /** A phone screen report older than this no longer holds quiet back (two missed heartbeats). */
+        private const val PHONE_SCREEN_STALE_MS = 10 * 60_000L
 
         /** Movement (standard deviation of acceleration) that marks a slice as restless. */
         const val AWAKE_MOTION_STD = 0.30f

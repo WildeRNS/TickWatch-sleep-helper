@@ -58,5 +58,5 @@
     <!-- Foreground service notification -->
     <string name="notification_channel_name">Sleep tracking</string>
     <string name="notification_title">Sleep tracking</string>
-    <string name="notification_text">Recording motion and heart rate</string>
+    <string name="notification_text">Tracking movement and steps</string>
 </resources>

@@ -32,10 +32,11 @@ Two apps in one Gradle project:
 
    | Condition | Verdict |
    |---|---|
-   | 10 minutes of continuous quiet (movement std < 0.30 m/s²) | sleep confirmed, onset = start of that quiet stretch |
+   | 10 minutes of continuous quiet (movement std < 0.30 m/s²) | sleep confirmed, onset = confirmation − 2 min (not the start of the 10-min window); nothing is reported asleep before the confirmation |
    | 3 minutes of continuous movement | awake again; shorter stirrings do not split the night |
-   | 12 steps in 3 minutes (`TYPE_STEP_DETECTOR`) or the screen turning on | awake: quiet after steps or a screen no longer confirms sleep |
-   | 25 steps in 5 minutes and 10 minutes awake with fresh activity | "got out of bed": the rise time is recorded in the session, the night ends at once even inside the window |
+   | 12 steps in 3 minutes (`TYPE_STEP_DETECTOR`), the watch screen or **phone screen on** | awake: quiet after steps or a screen no longer confirms sleep; while the phone screen stays on (heartbeat every 5 min, 10-min staleness) quiet minutes never accumulate |
+   | 25 steps in 5 minutes and 10 minutes awake with fresh activity, **or phone screen use after waking + 10 minutes awake** | "got out of bed": the rise time is recorded in the session, the night ends at once even inside the window |
+   | the night = first sleep block ≥ 90 min (if all are shorter, the first) | short early still blocks before the real sleep are not the night's start: they become awake time, `wakeCount` counts only wakes after the main block |
    | a slice without samples (doze, sensor hiccup) | counts as quiet — an unmoving watch is not evidence of being awake |
 
    Two independent wake signals feed the same conclusion: significant-motion events from the sensor hub
@@ -86,7 +87,11 @@ Sessions shorter than 10 minutes are not stored (protection against accidental t
   and drops it as soon as waking is confirmed, without waiting for the formal end of the session. The
   system bedtime schedules — "During sleep" on the watch (22:00–07:00) and on the phone (23:00–07:00) —
   and the user's manual DND are not mirrored between the devices and are not treated as the app's sleep
-  DND, so they cannot hold a foreign DND on or bring it back after waking.
+  DND, so they cannot hold a foreign DND on or bring it back after waking. The phone's own DND is
+  left completely untouched when the watch reports "off" — re-applying it together with the watch's
+  ringer made Android drop DND via `ringerModeExternal` and both sides toggled several times a second
+  on 23 Dec. Ownership is now stored *before* the filter is applied, transitions are serialized, and
+  the first launch of this build clears a latch left by the old bookkeeping (`ownership_schema`).
   This needs the notification-policy access (`ACCESS_NOTIFICATION_POLICY`), and **Wear OS has no
   settings screen for it** — `Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS` resolves to
   nothing on the watch. Grant it over adb:
@@ -128,15 +133,13 @@ Sessions shorter than 10 minutes are not stored (protection against accidental t
   - **the phone sees the night live**: every start, stop and asleep/awake transition is pushed over the
     BLE bridge as a `state` message and rendered as a "Right now" card — sleeping since 21:14 — without
     waiting for the finished session;
-  - a small `sleep_trace.txt` in the app's private storage records the start (with the sensor mode),
-    every asleep/awake transition, the vendor sleep state and the battery every 30 minutes — logcat is
-    a RAM ring buffer that an unreachable watch may recycle before anyone reads it.
+  - a `sleep_trace.log` in `/sdcard/Android/data/io.github.wilderns.sleepsync/files/` (512 KB rotation + `.1`) records the start (with the sensor mode), every detector epoch (samples/std/quiet/restless), the quiet start and sleep confirmation with backdate, every phone screen transition, the vendor sleep state, steps, each wake with its reason, `gotUp` and the battery every 30 minutes — logcat is a RAM ring buffer that an unreachable watch may recycle before anyone reads it. On 22→23 Dec the phone's own `dumpsys usagestats` proved the app still called itself asleep at 23:08 while the phone was in use until 23:29.
 
 - **The watch has its own sleep sensors, and they are readable.** `dumpsys sensorservice` lists
   `mobvoi_sleep` (type `33171123`) and `mobvoi_ticmotion_sleep` (`33171126`) from the pixart hub:
   `perm: n/a`, `reportingMode=on-change`, FIFO 715. Both deliver sixteen floats whose first value is a
   state code (`6` observed while awake). The app registers them and records every state change in
-  `sleep_trace.txt`; their meaning is being established from real nights before anything depends on
+  `sleep_trace.log`; their meaning is being established from real nights before anything depends on
   it. Note this is still a *sensor*, not an event API: there is no `SleepClassifyClient` on this
   firmware (GMS has no sleep service or module, Health Services has no sleep API, Mobvoi's content
   providers cover steps/heart rate/fitness only).

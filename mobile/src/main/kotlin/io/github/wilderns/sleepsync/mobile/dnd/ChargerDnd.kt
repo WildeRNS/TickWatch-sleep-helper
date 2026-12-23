@@ -46,6 +46,9 @@ object ChargerDnd {
      * wearer or the phone's own 23:00-07:00 schedule; only such a DND may be cleared by the bridge.
      */
     private const val KEY_BRIDGE_DND = "bridge_dnd"
+    /** Schema of the ownership bookkeeping; 2 means the bridge never re-applies the wearer's DND. */
+    private const val KEY_OWNERSHIP_SCHEMA = "ownership_schema"
+    private const val OWNERSHIP_SCHEMA = 2
 
     const val ACTION_ALARM_START = "io.github.wilderns.sleepsync.mobile.CHARGER_DND_START"
     const val ACTION_ALARM_STOP = "io.github.wilderns.sleepsync.mobile.CHARGER_DND_STOP"
@@ -112,6 +115,46 @@ object ChargerDnd {
         prefs(context).edit().putBoolean(KEY_BRIDGE_DND, value).apply()
     }
 
+    /**
+     * One-time repair for the ownership latch of the builds before schema 2.
+     *
+     * Those builds called [QuietControl.apply] *before* storing ownership and re-applied the
+     * wearer's own DND with the watch's ringer on every `watch off`. On 23 Dec that left the phone
+     * in DND with `bridge_dnd=false`: the app took its own implicit rule for the wearer's DND,
+     * re-applied DND together with `ringer=VIBRATE`, Android answered with
+     * `set_zen_mode: off, ringerModeExternal`, the watch saw the ringer flip and sent `off` again —
+     * a loop several times a second. Clearing only happens when our own implicit Zen rule exists
+     * and the stored mirror says the watch asked for no DND, so an unrelated manual DND is left
+     * alone.
+     */
+    @Synchronized
+    fun clearLegacyDndLatch(context: Context) {
+        val appContext = context.applicationContext
+        val prefs = prefs(appContext)
+        if (prefs.getInt(KEY_OWNERSHIP_SCHEMA, 1) >= OWNERSHIP_SCHEMA) return
+        val currentDnd = QuietControl.read(appContext)?.dnd == true
+        if (currentDnd && !bridgeOwnsDnd(appContext) && !holdsDnd(appContext) &&
+            readMirror(appContext)?.dnd != true && hasOwnImplicitRule(appContext)
+        ) {
+            Log.i(TAG, "Clearing the DND left behind by the pre-schema-2 ownership latch")
+            QuietControl.apply(
+                appContext,
+                QuietSnapshot(dnd = false, ringerMode = QuietSnapshot.RINGER_VIBRATE),
+            )
+            markBridgeOwned(appContext, false)
+        }
+        prefs.edit().putInt(KEY_OWNERSHIP_SCHEMA, OWNERSHIP_SCHEMA).apply()
+    }
+
+    /** Whether Android still holds the implicit Zen rule this package creates when it sets DND. */
+    private fun hasOwnImplicitRule(context: Context): Boolean {
+        val manager = context.getSystemService(android.app.NotificationManager::class.java) ?: return false
+        val id = "implicit_${context.packageName}"
+        return runCatching {
+            manager.getAutomaticZenRule(id) != null || manager.automaticZenRules.containsKey(id)
+        }.getOrDefault(false)
+    }
+
     /** Whether the last quiet report from the watch asked for DND (a DND mirrored from the watch). */
     fun mirroredDnd(context: Context): Boolean = readMirror(context)?.dnd == true
 
@@ -123,6 +166,7 @@ object ChargerDnd {
      * DND the bridge asked for: a phone DND that is neither bridge-owned nor charger-held is the
      * wearer's own and survives the night, so the watch cannot silently end the phone's schedule.
      */
+    @Synchronized
     fun onWatchQuiet(context: Context, mirror: QuietSnapshot): Boolean {
         val appContext = context.applicationContext
         val state = mirror.normalized()
@@ -134,15 +178,27 @@ object ChargerDnd {
         val bridgeOwned = bridgeOwnsDnd(appContext)
         val chargerHolds = holdsDnd(appContext)
         val ownDnd = QuietReport.phoneOwnDnd(beforeDnd, bridgeOwned, chargerHolds)
+        if (ownDnd) {
+            // The phone DND is neither bridge-owned nor charger-held: it belongs to the wearer or
+            // to the phone's own schedule. Leave both DND *and the ringer* untouched. Re-applying
+            // DND with the watch's ringer made Android drop DND via ringerModeExternal, the watch
+            // reported the change back, and both sides toggled several times a second on 23 Dec.
+            markBridgeOwned(appContext, false)
+            Log.i(
+                TAG,
+                "Phone DND kept: the wearer's own DND (not mirrored), watch reported ${state.dnd} " +
+                    "(no re-apply, ringer untouched)",
+            )
+            return false
+        }
         val targetDnd = QuietReport.phoneTargetDnd(state.dnd, chargerWanted, ownDnd)
+        // Ownership is stored before applying: the quiet-state broadcast this apply triggers must
+        // not see the old ownership and report the DND as the wearer's own.
+        markBridgeOwned(appContext, QuietReport.phoneBridgeOwnsDnd(state.dnd, chargerWanted, ownDnd))
         val changed = QuietControl.apply(
             appContext,
             QuietSnapshot(dnd = targetDnd, ringerMode = state.ringerMode),
         )
-        markBridgeOwned(appContext, QuietReport.phoneBridgeOwnsDnd(state.dnd, chargerWanted, ownDnd))
-        if (ownDnd && !state.dnd) {
-            Log.i(TAG, "Phone DND kept: the wearer's own DND (not mirrored), watch reported off")
-        }
         Log.i(
             TAG,
             "Watch quiet merged: watch=${state.dnd} charger=$chargerWanted own=$ownDnd " +
@@ -158,6 +214,7 @@ object ChargerDnd {
      * the watch said, or the charger window"). With sync off the phone only flips DND when the
      * charger schedule itself turns it on, and leaves a DND the user set by hand alone.
      */
+    @Synchronized
     fun sync(context: Context, reason: String) {
         val appContext = context.applicationContext
         val current = QuietControl.read(appContext) ?: return
@@ -169,24 +226,25 @@ object ChargerDnd {
             // Also holds when `held` is already true but the filter went away (the system can drop an
             // implicit DND on its own, e.g. on a ringer-mode change): the window still wants it on.
             wanted && !current.dnd -> {
+                // Ownership first: a broadcast from the apply below must already know this DND is ours.
+                markApplied(appContext, true)
+                markBridgeOwned(appContext, true)
                 QuietControl.apply(
                     appContext,
                     QuietSnapshot(dnd = true, ringerMode = mirror?.ringerMode ?: current.ringerMode),
                 )
-                markApplied(appContext, true)
-                markBridgeOwned(appContext, true)
                 Log.i(TAG, "Phone DND on: watch charging inside ${settings.startLabel}-${settings.endLabel} ($reason)")
             }
             // Otherwise, while something already holds DND (the watch mirror or the user), the
             // charger adds nothing.
             !wanted && held -> {
                 val mirrorDnd = mirror?.dnd == true
+                markApplied(appContext, false)
+                markBridgeOwned(appContext, mirrorDnd)
                 QuietControl.apply(
                     appContext,
                     QuietSnapshot(dnd = mirrorDnd, ringerMode = mirror?.ringerMode ?: current.ringerMode),
                 )
-                markApplied(appContext, false)
-                markBridgeOwned(appContext, mirrorDnd)
                 Log.i(TAG, "Phone DND restored: the charger window no longer asks ($reason)")
             }
             else -> Unit

@@ -38,7 +38,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -190,10 +189,24 @@ class SleepTrackingService : LifecycleService() {
      * the battery actually behaved.
      */
     private fun trace(message: String) {
-        val stamp = SimpleDateFormat("MM-dd HH:mm:ss", Locale.US).format(Date())
-        runCatching {
-            File(filesDir, TRACE_FILE).appendText("$stamp $message\n")
-        }.onFailure { Log.w(TAG, "Unable to append to $TRACE_FILE", it) }
+        SleepTrace.log(this, message)
+    }
+
+    /**
+     * The phone's screen state while a session runs. It is a direct input to the detector, not just
+     * the DND gate: on 22→23 Dec the phone was in use until 23:29 while the still wrist confirmed
+     * sleep at 23:08. Timestamps travel with the message; a stale one (link was down) falls back to
+     * the watch clock so a delayed event cannot rewrite a quiet stretch that already happened.
+     */
+    private fun handlePhoneScreen(screenOn: Boolean, atUtcMs: Long) {
+        val now = System.currentTimeMillis()
+        val at = atUtcMs.takeIf { it in (now - PHONE_EVENT_MAX_AGE_MS)..(now + PHONE_CLOCK_SKEW_MS) } ?: now
+        val activeDetector = detector
+        trace("phone screen ${if (screenOn) "on" else "off"} at=$at (now=$now)")
+        if (activeDetector == null) return
+        activeDetector.notePhoneScreen(screenOn, at)
+        applyDetectedState()
+        finishIfGotUp()
     }
 
     private val powerReceiver = object : BroadcastReceiver() {
@@ -215,6 +228,7 @@ class SleepTrackingService : LifecycleService() {
 
     override fun onCreate() {
         super.onCreate()
+        serviceInstance = this
         createChannel()
     }
 
@@ -266,7 +280,7 @@ class SleepTrackingService : LifecycleService() {
         }
         TrackingState.charging.value = false
 
-        val newDetector = SleepDetector()
+        val newDetector = SleepDetector(onEvent = { trace(it) })
         detector = newDetector
         lastAsleep = false
         motionCount = 0
@@ -808,11 +822,20 @@ class SleepTrackingService : LifecycleService() {
         PhoneMirrorDnd.release(this)
         releaseWakeLock()
         TrackingState.running.value = false
+        serviceInstance = null
         workScope.cancel()
         super.onDestroy()
     }
 
     companion object {
+        @Volatile
+        private var serviceInstance: SleepTrackingService? = null
+
+        /** Phone screen report from the bridge; the detector uses it only while a night runs. */
+        fun onPhoneScreen(screenOn: Boolean, atUtcMs: Long) {
+            serviceInstance?.handlePhoneScreen(screenOn, atUtcMs)
+        }
+
         const val ACTION_START = "io.github.wilderns.sleepsync.wear.START"
         const val ACTION_HEARTBEAT = "io.github.wilderns.sleepsync.wear.HEARTBEAT"
         const val ACTION_STOP = "io.github.wilderns.sleepsync.wear.STOP"
@@ -844,7 +867,10 @@ class SleepTrackingService : LifecycleService() {
          * closed — this is what ends the session. Fifteen minutes is the value the wearer picked.
          */
         private const val SESSION_END_AWAKE_MS = 15 * 60_000L
-        private const val TRACE_FILE = "sleep_trace.txt"
+
+        /** Phone screen timestamps older than this are treated as "now" (delayed bridge replay). */
+        private const val PHONE_EVENT_MAX_AGE_MS = 5 * 60_000L
+        private const val PHONE_CLOCK_SKEW_MS = 60_000L
 
         /** Upper bound for delivering a finished session; not held during tracking. */
         private const val SEND_WAKE_LOCK_MS = 3 * 60_000L

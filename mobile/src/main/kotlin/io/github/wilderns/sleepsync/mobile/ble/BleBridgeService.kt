@@ -84,6 +84,9 @@ class BleBridgeService : Service() {
                 .collect { refreshNotification(it) }
         }
         QuietSync.load(this)
+        // Repair a DND latch left by the pre-schema-2 ownership bookkeeping before the link can
+        // report quiet states again.
+        ChargerDnd.clearLegacyDndLatch(this)
         val client = BleBridgeClient.get(this)
         client.setListener(::handle)
         client.onPeerConnected = {

@@ -167,9 +167,10 @@ class BridgeApp : Application() {
             }
 
             is BridgeMessage.Phone -> {
-                // Only an "on" report matters; the timestamp ages out by itself when the phone is not
-                // heard from, so a dead link cannot hold DND off for the whole night.
+                // Only an "on" report holds the DND gate open; the detector itself gets both
+                // directions with the phone's own timestamp.
                 if (message.screenOn) TrackingState.phoneUsedAtMs.value = System.currentTimeMillis()
+                SleepTrackingService.onPhoneScreen(message.screenOn, message.atUtcMs)
                 Log.i("BleBridge", "Phone screen on=${message.screenOn}")
             }
 
