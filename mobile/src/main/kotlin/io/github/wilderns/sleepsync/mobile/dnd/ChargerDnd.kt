@@ -49,6 +49,8 @@ object ChargerDnd {
     /** Schema of the ownership bookkeeping; 2 means the bridge never re-applies the wearer's DND. */
     private const val KEY_OWNERSHIP_SCHEMA = "ownership_schema"
     private const val OWNERSHIP_SCHEMA = 2
+    /** Charger DND stays off after a finished night until this instant (the window's end). */
+    private const val KEY_AWAKE_UNTIL_UTC = "awake_until_utc"
 
     const val ACTION_ALARM_START = "io.github.wilderns.sleepsync.mobile.CHARGER_DND_START"
     const val ACTION_ALARM_STOP = "io.github.wilderns.sleepsync.mobile.CHARGER_DND_STOP"
@@ -84,6 +86,7 @@ object ChargerDnd {
             .putBoolean(KEY_ENABLED, value.enabled)
             .putInt(KEY_START, value.startMinuteOfDay)
             .putInt(KEY_END, value.endMinuteOfDay)
+            .putLong(KEY_AWAKE_UNTIL_UTC, 0L)
             .apply()
         _settings.value = value
         sync(appContext, "settings changed")
@@ -91,18 +94,72 @@ object ChargerDnd {
     }
 
     /** The pure part, unit-tested: does the schedule ask for DND at this minute? */
-    internal fun wanted(settings: Settings, charging: Boolean, minuteOfDay: Int): Boolean =
+    internal fun wanted(
+        settings: Settings,
+        charging: Boolean,
+        minuteOfDay: Int,
+        awakeUntilUtcMs: Long = 0L,
+        nowUtcMs: Long = Long.MAX_VALUE,
+    ): Boolean =
         settings.enabled && charging &&
+            nowUtcMs >= awakeUntilUtcMs &&
             ScheduleWindow.isWithin(settings.startMinuteOfDay, settings.endMinuteOfDay, minuteOfDay)
 
     /** Whether the charger schedule asks for DND right now, from the state the phone already has. */
     fun wantedNow(context: Context): Boolean {
         val appContext = context.applicationContext
+        val now = System.currentTimeMillis()
         return wanted(
             settings = readSettings(appContext),
             charging = LiveStateRepository.get(appContext).state.value?.charging == true,
             minuteOfDay = minuteOfDay(),
+            awakeUntilUtcMs = prefs(appContext).getLong(KEY_AWAKE_UNTIL_UTC, 0L),
+            nowUtcMs = now,
         )
+    }
+
+    /**
+     * The night ended with a confirmed sleep: clear the charger DND (if it holds the phone) and keep
+     * it off until the current window closes, so putting the watch on its charger after getting up
+     * cannot put the phone back into DND. The next window starts fresh at its next start edge.
+     */
+    @Synchronized
+    fun onNightEnded(context: Context, endedAtUtcMs: Long) {
+        val appContext = context.applicationContext
+        val settings = readSettings(appContext)
+        val endedMinute = minuteOfDay(endedAtUtcMs)
+        if (!ScheduleWindow.isWithin(settings.startMinuteOfDay, settings.endMinuteOfDay, endedMinute)) return
+        val now = System.currentTimeMillis()
+        val awakeUntil = windowEndAfter(endedAtUtcMs, settings.endMinuteOfDay)
+        if (awakeUntil <= now) return
+        prefs(appContext).edit().putLong(KEY_AWAKE_UNTIL_UTC, awakeUntil).apply()
+        val current = QuietControl.read(appContext)
+        val held = holdsDnd(appContext)
+        if (held) {
+            markApplied(appContext, false)
+            markBridgeOwned(appContext, false)
+            if (current?.dnd == true) {
+                val ringer = readMirror(appContext)?.ringerMode ?: current.ringerMode
+                QuietControl.apply(appContext, QuietSnapshot(dnd = false, ringerMode = ringer).normalized())
+            }
+            Log.i(TAG, "Phone DND cleared: the night ended and the wearer is up (off until $awakeUntil)")
+        } else {
+            Log.i(TAG, "Charger DND held off after the night until $awakeUntil")
+        }
+        rearm(appContext)
+    }
+
+    /** Local end-of-window instant at or after [endedAtUtcMs], rounded to the next minute edge. */
+    internal fun windowEndAfter(endedAtUtcMs: Long, endMinuteOfDay: Int): Long {
+        val calendar = Calendar.getInstance().apply {
+            timeInMillis = endedAtUtcMs
+            set(Calendar.HOUR_OF_DAY, endMinuteOfDay / 60)
+            set(Calendar.MINUTE, endMinuteOfDay % 60)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        if (calendar.timeInMillis <= endedAtUtcMs) calendar.add(Calendar.DAY_OF_MONTH, 1)
+        return calendar.timeInMillis
     }
 
     /** Whether the phone's DND is being held by the charger schedule (and must not be mirrored). */
@@ -219,7 +276,14 @@ object ChargerDnd {
         val appContext = context.applicationContext
         val current = QuietControl.read(appContext) ?: return
         val settings = readSettings(appContext)
-        val wanted = wanted(settings, LiveStateRepository.get(appContext).state.value?.charging == true, minuteOfDay())
+        val now = System.currentTimeMillis()
+        val wanted = wanted(
+            settings,
+            LiveStateRepository.get(appContext).state.value?.charging == true,
+            minuteOfDay(),
+            awakeUntilUtcMs = prefs(appContext).getLong(KEY_AWAKE_UNTIL_UTC, 0L),
+            nowUtcMs = now,
+        )
         val mirror = if (QuietSync.enabled.value) readMirror(appContext) else null
         val held = holdsDnd(appContext)
         when {
@@ -263,13 +327,15 @@ object ChargerDnd {
         val settings = readSettings(appContext)
         val charging = LiveStateRepository.get(appContext).state.value?.charging == true
         if (!settings.enabled || !charging) return
-        val now = minuteOfDay()
-        val within = ScheduleWindow.isWithin(settings.startMinuteOfDay, settings.endMinuteOfDay, now)
-        if (within) {
-            val toEnd = ScheduleWindow.minutesUntil(now, settings.endMinuteOfDay)
+        val nowMinute = minuteOfDay()
+        val nowUtc = System.currentTimeMillis()
+        val within = ScheduleWindow.isWithin(settings.startMinuteOfDay, settings.endMinuteOfDay, nowMinute)
+        val suppressed = nowUtc < prefs(appContext).getLong(KEY_AWAKE_UNTIL_UTC, 0L)
+        if (within && !suppressed) {
+            val toEnd = ScheduleWindow.minutesUntil(nowMinute, settings.endMinuteOfDay)
             if (toEnd > 0) scheduleAlarm(appContext, manager, ACTION_ALARM_STOP, RC_STOP, toEnd)
         } else {
-            val toStart = ScheduleWindow.minutesUntil(now, settings.startMinuteOfDay)
+            val toStart = ScheduleWindow.minutesUntil(nowMinute, settings.startMinuteOfDay)
             scheduleAlarm(appContext, manager, ACTION_ALARM_START, RC_START, toStart)
         }
     }
@@ -344,6 +410,11 @@ object ChargerDnd {
 
     private fun minuteOfDay(): Int {
         val calendar = Calendar.getInstance()
+        return calendar.get(Calendar.HOUR_OF_DAY) * 60 + calendar.get(Calendar.MINUTE)
+    }
+
+    private fun minuteOfDay(timestampMs: Long): Int {
+        val calendar = Calendar.getInstance().apply { timeInMillis = timestampMs }
         return calendar.get(Calendar.HOUR_OF_DAY) * 60 + calendar.get(Calendar.MINUTE)
     }
 }

@@ -215,6 +215,11 @@ class BleBridgeService : Service() {
                 val stored = SleepRepository.get(this).upsert(session)
                 if (!stored) throw java.io.IOException("Cannot persist session ${session.sessionId}")
                 HomeAssistantPublisher.get(this).onSession(session)
+                if (session.asleepStartUtcMs != null) {
+                    // A night with confirmed sleep is over: the wearer is up, so the charger window
+                    // must not keep (or put back) the phone in DND for the rest of the morning.
+                    ChargerDnd.onNightEnded(this, session.endUtcMs)
+                }
                 Log.i(TAG, "Stored the night ${session.sessionId}")
             }
 

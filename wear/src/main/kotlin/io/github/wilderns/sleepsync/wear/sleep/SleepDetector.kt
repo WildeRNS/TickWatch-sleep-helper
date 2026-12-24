@@ -92,6 +92,9 @@ class SleepDetector(
     private var phoneScreenOn = false
     private var phoneScreenAtMs = 0L
 
+    /** When the current uninterrupted phone-screen-on stretch began; null while the screen is off. */
+    private var phoneScreenOnSinceMs: Long? = null
+
     /** First phone screen use after the current wake-up; a phone in hand proves a morning rise. */
     private var phoneUseSinceAwakeMs: Long? = null
 
@@ -275,19 +278,75 @@ class SleepDetector(
             originMs = timestampMs
             epochIndex = 0
         }
+        val wasOn = phoneScreenOn
+        val wasOnSince = phoneScreenOnSinceMs
+        if (screenOn) {
+            if (!wasOn || wasOnSince == null) phoneScreenOnSinceMs = timestampMs
+        } else {
+            phoneScreenOnSinceMs = null
+        }
         phoneScreenOn = screenOn
         phoneScreenAtMs = timestampMs
         onEvent("phone screen ${if (screenOn) "on" else "off"} at=$timestampMs")
-        if (!asleep) {
-            if (screenOn) {
-                if (awakeSinceMs != null) phoneUseSinceAwakeMs = timestampMs
-                // Anything quiet accumulated while the screen is already in use is not sleep.
-                quietRunMs = 0
-                quietRunStartMs = null
+        if (asleep) {
+            val heldOnMs = if (!screenOn && wasOn && wasOnSince != null) timestampMs - wasOnSince else 0L
+            when {
+                screenOn && phoneScreenHeldLongEnough(timestampMs) -> {
+                    invalidateForLongPhoneScreen(timestampMs)
+                }
+                !screenOn && heldOnMs >= PHONE_SCREEN_WAKE_MS -> {
+                    onEvent("phone screen stayed on ${heldOnMs / 1000}s while asleep")
+                    invalidateSleepForPhoneUse(timestampMs)
+                    noteActivity(timestampMs)
+                }
             }
-            noteActivity(timestampMs)
+            if (!asleep) evaluateGotUp(timestampMs)
+            return
         }
+        if (screenOn) {
+            if (awakeSinceMs != null) phoneUseSinceAwakeMs = timestampMs
+            // Anything quiet accumulated while the screen is already in use is not sleep.
+            quietRunMs = 0
+            quietRunStartMs = null
+        }
+        noteActivity(timestampMs)
         evaluateGotUp(timestampMs)
+    }
+
+    /** The phone screen has been on (and reporting) long enough to be real use, not a glow. */
+    private fun phoneScreenHeldLongEnough(timestampMs: Long): Boolean {
+        if (!phoneScreenOn) return false
+        if (timestampMs - phoneScreenAtMs > PHONE_SCREEN_STALE_MS) return false
+        val since = phoneScreenOnSinceMs ?: return false
+        return timestampMs - since >= PHONE_SCREEN_WAKE_MS
+    }
+
+    private fun invalidateForLongPhoneScreen(timestampMs: Long): Boolean {
+        if (!asleep || !phoneScreenHeldLongEnough(timestampMs)) return false
+        val heldMs = timestampMs - (phoneScreenOnSinceMs ?: timestampMs)
+        onEvent("phone screen stayed on ${heldMs / 1000}s while asleep")
+        invalidateSleepForPhoneUse(timestampMs)
+        noteActivity(timestampMs)
+        return true
+    }
+
+    /**
+     * A phone screen held on while the wrist is still means the "sleep" block was false: the wearer
+     * was using the phone. Drop the verdict without recording a wake-up, so an early false block
+     * (22:35-22:47 on 24 Dec) cannot become the night's onset or promote a fake morning rise.
+     */
+    private fun invalidateSleepForPhoneUse(timestampMs: Long) {
+        if (!asleep) return
+        asleep = false
+        asleepUntilMs = timestampMs
+        sleepBlocks.lastOrNull()?.let { if (it.endMs == null) it.endMs = timestampMs }
+        onEvent("sleep invalidated at=$timestampMs by phone screen use")
+        quietRunMs = 0
+        quietRunStartMs = null
+        restlessRunMs = 0
+        restlessRunStartMs = null
+        wakeTriggers.clear()
+        phoneUseSinceAwakeMs = null
     }
 
     private fun phoneScreenActiveAt(timestampMs: Long): Boolean =
@@ -394,6 +453,7 @@ class SleepDetector(
         advanceTo((nowMs - originMs) / epochMs)
         val awakeSince = vendorAwakeSinceMs
         if (asleep) {
+            if (invalidateForLongPhoneScreen(nowMs)) return
             if (awakeSince != null && vendorAwakeAt(nowMs) && nowMs - awakeSince >= VENDOR_AWAKE_TO_WAKE_MS) {
                 confirmWake(nowMs, "vendor awake 10 min")
             }
@@ -438,6 +498,7 @@ class SleepDetector(
         awakeEvidenceUntilMs = 0L
         phoneScreenOn = false
         phoneScreenAtMs = 0L
+        phoneScreenOnSinceMs = null
         phoneUseSinceAwakeMs = null
         sleepBlocks.clear()
         wakeTimes.clear()
@@ -579,6 +640,7 @@ class SleepDetector(
             "epoch t=${epoch.startMs} n=${epoch.sampleCount} std=${(epoch.movementStd * 1000).toInt() / 1000.0} " +
                 "restless=$restless asleepBefore=$asleep quietBefore=${quietRunMs / 1000}s",
         )
+        if (asleep && invalidateForLongPhoneScreen(epoch.endMs)) return
         if (restless) {
             quietRunMs = 0
             quietRunStartMs = null
@@ -691,6 +753,9 @@ class SleepDetector(
 
         /** A phone screen report older than this no longer holds quiet back (two missed heartbeats). */
         private const val PHONE_SCREEN_STALE_MS = 10 * 60_000L
+
+        /** A phone screen held on this long while asleep is real use, not a notification glow. */
+        private const val PHONE_SCREEN_WAKE_MS = 60_000L
 
         /** Movement (standard deviation of acceleration) that marks a slice as restless. */
         const val AWAKE_MOTION_STD = 0.30f

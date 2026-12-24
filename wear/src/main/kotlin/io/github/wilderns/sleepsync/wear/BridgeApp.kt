@@ -76,8 +76,6 @@ class BridgeApp : Application() {
         registerPowerReceiver()
         startStatusRefresh()
         StatusRefresh.schedule(this)
-        // TEMPORARY (2026-12-21): find what turns auto-rotate back on overnight.
-        AutoRotateProbe.start(this)
     }
 
     /**

@@ -679,6 +679,44 @@ class SleepDetectorTest {
     }
 
     @Test
+    fun `a phone screen held on while asleep invalidates the false sleep block`() {
+        // 23→24 Dec in miniature: quiet sleep is claimed at 22:35, the phone screen is then used
+        // for ~3 minutes (22:43:58-22:47:08), and the real onset is after the phone is put down.
+        val detector = SleepDetector()
+        detector.begin(start)
+        detector.poll(start + 11 * minute)
+        assertTrue(detector.asleep)
+        val falseOnset = detector.asleepSinceMs!!
+
+        detector.notePhoneScreen(screenOn = true, timestampMs = start + 12 * minute)
+        detector.poll(start + 13 * minute)
+        assertFalse("A minute-long screen use breaks the claimed sleep, not a notification", detector.asleep)
+        assertEquals("The false block is not a wake-up of the night", 0, detector.wakeCount)
+        assertNull("The false block must not promote a rise", detector.gotUpAtMs)
+
+        detector.notePhoneScreen(screenOn = false, timestampMs = start + 15 * minute)
+        detector.poll(start + 18 * minute)
+        assertFalse("Three-minute hold plus ten quiet minutes are needed after the screen", detector.asleep)
+        for (m in 19..40) detector.poll(start + m * minute)
+        assertTrue("The real sleep block starts after the phone is down", detector.asleep)
+        val realOnset = detector.asleepSinceMs!!
+        assertTrue(
+            "Onset $realOnset must follow the phone use at ${start + 15 * minute}",
+            realOnset > start + 15 * minute,
+        )
+
+        detector.poll(start + 400 * minute)
+        val session = detector.buildSession("night", start, start + 400 * minute)
+
+        assertEquals("The night starts at the real sleep block", realOnset, session.asleepStartUtcMs)
+        assertEquals("No wake-up is recorded for the invalidated block", 0, session.wakeCount)
+        assertEquals("The discarded block spans false onset to real onset", 1, session.awakeSpans.size)
+        assertEquals(falseOnset, session.awakeSpans.first().startUtcMs)
+        assertTrue("Asleep time must be the long block: ${session.asleepMs}", session.asleepMs >= 300 * minute)
+        assertNull("No morning rise was claimed", session.gotUpUtcMs)
+    }
+
+    @Test
     fun `phone use after waking promotes the morning rise without steps`() {
         val detector = SleepDetector()
         detector.begin(start)
