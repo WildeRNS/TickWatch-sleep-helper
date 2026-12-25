@@ -679,6 +679,29 @@ class SleepDetectorTest {
     }
 
     @Test
+    fun `phone use after a real night block confirms the morning wake instead of invalidating it`() {
+        // 25 Dec regression: a 7 h sleep block was silently invalidated by 06:55-06:57 phone use,
+        // leaving the session open with no gotUp. A block >= 90 min must confirm the wake.
+        val detector = SleepDetector()
+        detector.begin(start)
+        detector.poll(start + 11 * minute)
+        assertTrue(detector.asleep)
+        detector.poll(start + 100 * minute)
+        assertTrue(detector.asleep)
+
+        detector.notePhoneScreen(screenOn = true, timestampMs = start + 101 * minute)
+        detector.notePhoneScreen(screenOn = false, timestampMs = start + 101 * minute + 155_000)
+        assertFalse("The real night ends at the phone-screen wake", detector.asleep)
+        assertEquals("The main block records one wake", 1, detector.wakeCount)
+        assertNull("No rise yet: the phone use started before the wake", detector.gotUpAtMs)
+
+        // The phone is picked up again after the confirmed wake; ten awake minutes promote the rise.
+        detector.notePhoneScreen(screenOn = true, timestampMs = start + 105 * minute)
+        detector.poll(start + 116 * minute)
+        assertEquals(start + 105 * minute, detector.gotUpAtMs)
+    }
+
+    @Test
     fun `a phone screen held on while asleep invalidates the false sleep block`() {
         // 23→24 Dec in miniature: quiet sleep is claimed at 22:35, the phone screen is then used
         // for ~3 minutes (22:43:58-22:47:08), and the real onset is after the phone is put down.
