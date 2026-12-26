@@ -22,7 +22,8 @@ class ScheduleReceiver : BroadcastReceiver() {
 
         when (action) {
             SleepScheduler.ACTION_ALARM_START -> handleStart(context)
-            SleepScheduler.ACTION_ALARM_STOP -> SleepTrackingService.stopAuto(context)
+            SleepScheduler.ACTION_ALARM_STOP ->
+                SleepTrackingService.stopAuto(context, context.getString(R.string.status_sleep_finished))
 
             SleepTrackingService.ACTION_HEARTBEAT -> {
                 // Housekeeping tick: only meaningful while a session is running.
@@ -54,7 +55,7 @@ class ScheduleReceiver : BroadcastReceiver() {
                 // Just woken up and close to a charger: the best moment to deliver a pending state.
                         if (TrackingState.running.value) {
                     Log.i(TAG, "Watch put on the charger — stopping the recording")
-                    SleepTrackingService.stopAuto(context)
+                    SleepTrackingService.stopAuto(context, context.getString(R.string.status_charging_stopped))
                 }
             }
 

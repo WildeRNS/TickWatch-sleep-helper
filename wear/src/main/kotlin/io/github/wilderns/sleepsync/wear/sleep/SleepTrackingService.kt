@@ -246,7 +246,7 @@ class SleepTrackingService : LifecycleService() {
         super.onStartCommand(intent, flags, startId)
         when (intent?.action) {
             ACTION_STOP -> {
-                stopTracking()
+                stopTracking(reason = intent.getStringExtra(EXTRA_STOP_REASON))
                 return START_NOT_STICKY
             }
             ACTION_START -> startTracking(auto = intent.getBooleanExtra(EXTRA_AUTO, false))
@@ -559,6 +559,8 @@ class SleepTrackingService : LifecycleService() {
         trace("stop reason=${reason ?: "manual"}")
         val activeDetector = detector
         val wasRunning = TrackingState.running.value
+        val endedAt = System.currentTimeMillis()
+        activeDetector?.finalizeGotUpAtSessionEnd(endedAt)
         cancelHeartbeat()
         collector?.stop()
         collector = null
@@ -582,7 +584,7 @@ class SleepTrackingService : LifecycleService() {
             val startedAt = sessionStartedAt
             workScope.launch {
                 try {
-                    finishSession(activeDetector, startedAt, System.currentTimeMillis(), reason)
+                    finishSession(activeDetector, startedAt, endedAt, reason)
                 } catch (t: Throwable) {
                     Log.e(TAG, "Failed to finish the session", t)
                 } finally {
@@ -856,6 +858,7 @@ class SleepTrackingService : LifecycleService() {
         const val ACTION_FLUSH = "io.github.wilderns.sleepsync.wear.FLUSH"
         const val ACTION_DEBUG_MOTION = "io.github.wilderns.sleepsync.wear.DEBUG_MOTION"
         const val EXTRA_AUTO = "auto"
+        const val EXTRA_STOP_REASON = "stop_reason"
 
         private const val CHANNEL_ID = "sleep_tracking_silent"
         /** The channel earlier builds created with the system sound; dropped in [createChannel]. */
@@ -916,10 +919,17 @@ class SleepTrackingService : LifecycleService() {
             context.startService(intent)
         }
 
-        /** Scheduled or charger-driven stop; safe even if the service is not running. */
-        fun stopAuto(context: Context) {
+        /**
+         * Scheduled or charger-driven stop; safe even if the service is not running.
+         *
+         * The reason travels with the intent so a scheduled window end is not reported (and
+         * remembered) as the wearer's manual stop, which it was until 25→26 Dec.
+         */
+        fun stopAuto(context: Context, reason: String? = null) {
             if (!TrackingState.running.value) return
-            val intent = Intent(context, SleepTrackingService::class.java).setAction(ACTION_STOP)
+            val intent = Intent(context, SleepTrackingService::class.java)
+                .setAction(ACTION_STOP)
+                .putExtra(EXTRA_STOP_REASON, reason)
             runCatching { context.startService(intent) }
                 .onFailure { Log.e("SleepTrackingService", "Failed to stop tracking", it) }
         }

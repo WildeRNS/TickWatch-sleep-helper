@@ -139,8 +139,15 @@ object ChargerDnd {
             markApplied(appContext, false)
             markBridgeOwned(appContext, false)
             if (current?.dnd == true) {
-                val ringer = readMirror(appContext)?.ringerMode ?: current.ringerMode
-                QuietControl.apply(appContext, QuietSnapshot(dnd = false, ringerMode = ringer).normalized())
+                val ringer = QuietReport.phoneRingerForWatch(
+                    phoneRinger = current.ringerMode,
+                    watchRinger = readMirror(appContext)?.ringerMode ?: current.ringerMode,
+                )
+                QuietControl.apply(
+                    appContext,
+                    QuietSnapshot(dnd = false, ringerMode = ringer),
+                    coerceSilent = current.ringerMode != QuietSnapshot.RINGER_SILENT,
+                )
             }
             Log.i(TAG, "Phone DND cleared: the night ended and the wearer is up (off until $awakeUntil)")
         } else {
@@ -252,14 +259,20 @@ object ChargerDnd {
         // Ownership is stored before applying: the quiet-state broadcast this apply triggers must
         // not see the old ownership and report the DND as the wearer's own.
         markBridgeOwned(appContext, QuietReport.phoneBridgeOwnsDnd(state.dnd, chargerWanted, ownDnd))
+        val targetRinger = QuietReport.phoneRingerForWatch(
+            phoneRinger = current?.ringerMode ?: state.ringerMode,
+            watchRinger = state.ringerMode,
+        )
         val changed = QuietControl.apply(
             appContext,
-            QuietSnapshot(dnd = targetDnd, ringerMode = state.ringerMode),
+            QuietSnapshot(dnd = targetDnd, ringerMode = targetRinger),
+            coerceSilent = current?.ringerMode != QuietSnapshot.RINGER_SILENT,
         )
         Log.i(
             TAG,
             "Watch quiet merged: watch=${state.dnd} charger=$chargerWanted own=$ownDnd " +
-                "target=$targetDnd bridgeOwned=${bridgeOwnsDnd(appContext)} changed=$changed",
+                "target=$targetDnd ringer=${current?.ringerMode}->$targetRinger " +
+                "bridgeOwned=${bridgeOwnsDnd(appContext)} changed=$changed",
         )
         return changed
     }
@@ -293,9 +306,14 @@ object ChargerDnd {
                 // Ownership first: a broadcast from the apply below must already know this DND is ours.
                 markApplied(appContext, true)
                 markBridgeOwned(appContext, true)
+                val ringer = QuietReport.phoneRingerForWatch(
+                    phoneRinger = current.ringerMode,
+                    watchRinger = mirror?.ringerMode ?: current.ringerMode,
+                )
                 QuietControl.apply(
                     appContext,
-                    QuietSnapshot(dnd = true, ringerMode = mirror?.ringerMode ?: current.ringerMode),
+                    QuietSnapshot(dnd = true, ringerMode = ringer),
+                    coerceSilent = current.ringerMode != QuietSnapshot.RINGER_SILENT,
                 )
                 Log.i(TAG, "Phone DND on: watch charging inside ${settings.startLabel}-${settings.endLabel} ($reason)")
             }
@@ -305,9 +323,14 @@ object ChargerDnd {
                 val mirrorDnd = mirror?.dnd == true
                 markApplied(appContext, false)
                 markBridgeOwned(appContext, mirrorDnd)
+                val ringer = QuietReport.phoneRingerForWatch(
+                    phoneRinger = current.ringerMode,
+                    watchRinger = mirror?.ringerMode ?: current.ringerMode,
+                )
                 QuietControl.apply(
                     appContext,
-                    QuietSnapshot(dnd = mirrorDnd, ringerMode = mirror?.ringerMode ?: current.ringerMode),
+                    QuietSnapshot(dnd = mirrorDnd, ringerMode = ringer),
+                    coerceSilent = current.ringerMode != QuietSnapshot.RINGER_SILENT,
                 )
                 Log.i(TAG, "Phone DND restored: the charger window no longer asks ($reason)")
             }

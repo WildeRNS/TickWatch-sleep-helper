@@ -15,8 +15,8 @@ android {
         applicationId = "io.github.wilderns.sleepsync"
         minSdk = 30
         targetSdk = 37
-        versionCode = 7
-        versionName = "0.1.6"
+        versionCode = 10
+        versionName = "0.1.9"
     }
 
     // Release signing lives outside the repository: local.properties (git-ignored) names the keystore

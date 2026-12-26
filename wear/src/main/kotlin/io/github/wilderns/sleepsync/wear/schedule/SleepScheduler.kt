@@ -10,6 +10,7 @@ import io.github.wilderns.sleepsync.shared.ScheduleWindow
 import io.github.wilderns.sleepsync.shared.SleepSchedule
 import io.github.wilderns.sleepsync.wear.R
 import io.github.wilderns.sleepsync.wear.TrackingState
+import io.github.wilderns.sleepsync.wear.dnd.PhoneRingerMirror
 import io.github.wilderns.sleepsync.wear.dnd.DndController
 import java.util.Calendar
 
@@ -121,6 +122,7 @@ class SleepScheduler(private val context: Context) {
         val silent = SilentModeController(context)
         if (!schedule.silentModeEnabled) {
             if (silent.isApplied()) silent.restore()
+            PhoneRingerMirror(context).reapply()
             TrackingState.silentModeActive.value = false
             Log.i(TAG, "Silent mode schedule is off")
             return
@@ -134,7 +136,10 @@ class SleepScheduler(private val context: Context) {
             Log.i(TAG, "Silent mode window is open (${schedule.silentStartLabel}-${schedule.silentEndLabel}), active=$active, " +
                 "ends in $toEnd min")
         } else {
-            if (silent.isApplied()) silent.restore()
+            if (silent.isApplied()) {
+                silent.restore()
+                PhoneRingerMirror(context).reapply()
+            }
             TrackingState.silentModeActive.value = false
             val toStart = ScheduleWindow.minutesUntilSilentStart(schedule, nowMinute)
             scheduleAlarm(ACTION_ALARM_SILENT_START, RC_SILENT_START, toStart)

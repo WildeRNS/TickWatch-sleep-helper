@@ -16,6 +16,7 @@ import io.github.wilderns.sleepsync.shared.ble.QuietReport
 import io.github.wilderns.sleepsync.shared.ble.QuietSync
 import io.github.wilderns.sleepsync.shared.ble.QuietSnapshot
 import io.github.wilderns.sleepsync.wear.dnd.PhoneMirrorDnd
+import io.github.wilderns.sleepsync.wear.dnd.PhoneRingerMirror
 import io.github.wilderns.sleepsync.shared.ble.ScheduleStamp
 import io.github.wilderns.sleepsync.wear.ble.BleBridgeServer
 import io.github.wilderns.sleepsync.wear.ble.StatusRefresh
@@ -137,27 +138,43 @@ class BridgeApp : Application() {
                     Log.i(TAG, "Quiet sync is off, ignoring the phone state")
                     return
                 }
-                if (!message.dnd && TrackingState.dndActive.value) {
-                    // The session's own sleep DND is active: the phone's "off" (its schedule ending
-                    // at 07:00 or its switch) must not turn off the sleep DND before the night ends.
-                    Log.i(TAG, "Phone quiet off ignored: the session's sleep DND is still on")
-                    return
+                // The ringer follows the phone even when the DND part is gated below: a silent
+                // phone must put the watch into vibrate, and a normal phone restores what it had.
+                val ringerChanged = PhoneRingerMirror(this).apply(message.ringerMode)
+                val allowDnd = when {
+                    message.dnd -> true
+                    TrackingState.dndActive.value -> {
+                        // The session's own sleep DND is active: the phone's "off" (its schedule
+                        // ending at 07:00 or its switch) must not turn off the sleep DND early.
+                        Log.i(TAG, "Phone quiet DND off ignored: the session's sleep DND is still on")
+                        false
+                    }
+                    !PhoneMirrorDnd.isOwned(this) -> {
+                        // The watch's DND is its own (bedtime rule or the wearer) — the phone does
+                        // not own it and cannot clear it just because the phone's own DND went off.
+                        Log.i(TAG, "Phone quiet DND off ignored: the watch's DND is not the phone's mirror")
+                        false
+                    }
+                    else -> true
                 }
-                if (!message.dnd && !PhoneMirrorDnd.isOwned(this)) {
-                    // The watch's DND is its own (bedtime rule or the wearer) — the phone does not
-                    // own it and cannot clear it just because the phone's own DND went off.
-                    Log.i(TAG, "Phone quiet off ignored: the watch's DND is not the phone's mirror")
-                    return
-                }
-                val before = QuietControl.read(this)?.dnd == true
-                QuietControl.apply(this, QuietSnapshot(message.dnd, message.ringerMode)).let { changed ->
-                    Log.i(TAG, "Applied the phone quiet state: dnd=${message.dnd} ringer=${message.ringerMode} changed=$changed")
-                }
-                if (message.dnd) {
-                    // Only a DND the phone's "on" turned on is ours to release later.
-                    if (!before) PhoneMirrorDnd.mark(this, true)
-                } else {
-                    PhoneMirrorDnd.mark(this, false)
+                if (allowDnd) {
+                    val before = QuietControl.read(this)?.dnd == true
+                    val current = QuietControl.read(this)
+                    val wanted = QuietSnapshot(message.dnd, current?.ringerMode ?: message.ringerMode)
+                    QuietControl.apply(this, wanted).let { changed ->
+                        Log.i(
+                            TAG,
+                            "Applied the phone quiet state: dnd=${message.dnd} " +
+                                "ringer=${wanted.ringerMode} changed=$changed " +
+                                "(ringerChanged=$ringerChanged, phoneRinger=${message.ringerMode})",
+                        )
+                    }
+                    if (message.dnd) {
+                        // Only a DND the phone's "on" turned on is ours to release later.
+                        if (!before) PhoneMirrorDnd.mark(this, true)
+                    } else {
+                        PhoneMirrorDnd.mark(this, false)
+                    }
                 }
                 // Not lastSentQuiet = readQuietKey(): the broadcast this apply triggers must still
                 // report the gated state, otherwise the phone never hears the correction (it sat in

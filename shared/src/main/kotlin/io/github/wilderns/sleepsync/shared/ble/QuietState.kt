@@ -50,10 +50,10 @@ object QuietControl {
     }
 
     /** @return true when the value actually changed, so the caller can decide about re-broadcasting. */
-    fun apply(context: Context, target: QuietSnapshot): Boolean {
+    fun apply(context: Context, target: QuietSnapshot, coerceSilent: Boolean = true): Boolean {
         var changed = false
         val first = read(context) ?: return false
-        val wanted = target.normalized()
+        val wanted = if (coerceSilent) target.normalized() else target
         if (wanted != target) {
             Log.i(TAG, "Coerced $target to $wanted: Android cannot hold DND off with a silent ringer")
         }

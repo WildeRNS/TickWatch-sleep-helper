@@ -94,6 +94,24 @@ class QuietReportTest {
     }
 
     @Test
+    fun `a silent phone keeps its ringer when the watch reports the mapped vibrate`() {
+        assertTrue(QuietReport.phoneRingerIsQuiet(QuietSnapshot.RINGER_SILENT))
+        assertTrue(QuietReport.phoneRingerIsQuiet(QuietSnapshot.RINGER_VIBRATE))
+        assertFalse(QuietReport.phoneRingerIsQuiet(2))
+        assertEquals(
+            QuietSnapshot.RINGER_SILENT,
+            QuietReport.phoneRingerForWatch(
+                phoneRinger = QuietSnapshot.RINGER_SILENT,
+                watchRinger = QuietSnapshot.RINGER_VIBRATE,
+            ),
+        )
+        assertEquals(
+            2,
+            QuietReport.phoneRingerForWatch(phoneRinger = 2, watchRinger = 2),
+        )
+    }
+
+    @Test
     fun `DND off never travels with a silent ringer`() {
         // The state after getting up on 21 Dec: the watch gated DND off while the ringer was still
         // silent for a moment; Android turns silent back into DND, so the two sides cycled.

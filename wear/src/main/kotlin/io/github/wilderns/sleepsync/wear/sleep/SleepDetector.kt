@@ -407,6 +407,22 @@ class SleepDetector(
     }
 
     /**
+     * Records the rise when the session ends while the wearer is already confirmed awake.
+     *
+     * The regular rise requires ten awake minutes; a morning whose wake is confirmed only a few
+     * minutes before the sleep window closes otherwise loses gotUp altogether (25→26 Dec: wake
+     * 07:14:40, window end 07:20:12). The first phone use after the wake is the best timestamp;
+     * without one the confirmed wake itself is used.
+     */
+    fun finalizeGotUpAtSessionEnd(nowMs: Long) {
+        if (asleep || gotUpAtMs != null) return
+        val awakeSince = awakeSinceMs ?: return
+        val phoneAt = phoneUseSinceAwakeMs?.takeIf { it in awakeSince..nowMs }
+        gotUpAtMs = phoneAt ?: awakeSince
+        onEvent("got up at=$gotUpAtMs at session end (awake since $awakeSince)")
+    }
+
+    /**
      * Feeds the firmware's own sleep-sensor verdict in: `true` for its awake code, `false` for
      * anything else. Sleep ends when that verdict holds for [VENDOR_AWAKE_TO_WAKE_MS], which [poll]
      * evaluates as time passes — the sensor only speaks on change, so the check cannot happen here.

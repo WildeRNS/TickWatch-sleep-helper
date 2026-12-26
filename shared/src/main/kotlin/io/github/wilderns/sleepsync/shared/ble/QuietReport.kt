@@ -36,6 +36,17 @@ object QuietReport {
     fun phoneOwnDnd(currentDnd: Boolean, bridgeOwned: Boolean, chargerHolds: Boolean): Boolean =
         currentDnd && !bridgeOwned && !chargerHolds
 
+    /** Whether the phone's ringer is a quiet mode the watch must show as vibrate. */
+    fun phoneRingerIsQuiet(phoneRinger: Int): Boolean =
+        phoneRinger == QuietSnapshot.RINGER_SILENT || phoneRinger == QuietSnapshot.RINGER_VIBRATE
+
+    /**
+     * The phone's ringer after the watch reports its own back. A silent phone stays silent: the
+     * watch shows silent as vibrate, and that mapped vibrate must not raise the phone's own choice.
+     */
+    fun phoneRingerForWatch(phoneRinger: Int, watchRinger: Int): Int =
+        if (phoneRinger == QuietSnapshot.RINGER_SILENT) phoneRinger else watchRinger
+
     /**
      * The phone's DND after a watch quiet report: the watch's mirror, the charger window, or a DND
      * the phone holds by itself. A phone DND that is neither bridge-owned nor charger-held is the

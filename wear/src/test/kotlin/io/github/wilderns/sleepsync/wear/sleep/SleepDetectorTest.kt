@@ -702,6 +702,24 @@ class SleepDetectorTest {
     }
 
     @Test
+    fun `session end records the rise after a confirmed wake even before ten awake minutes`() {
+        // 25→26 Dec: wake confirmed at 07:14:40, phone use at 07:18:57, window ended 07:20:12.
+        val detector = SleepDetector()
+        detector.begin(start)
+        detector.poll(start + 11 * minute)
+        detector.poll(start + 100 * minute)
+        detector.notePhoneScreen(screenOn = true, timestampMs = start + 101 * minute)
+        detector.notePhoneScreen(screenOn = false, timestampMs = start + 101 * minute + 155_000)
+        assertFalse(detector.asleep)
+        detector.notePhoneScreen(screenOn = true, timestampMs = start + 105 * minute)
+        assertNull("The ten-minute rise threshold has not passed yet", detector.gotUpAtMs)
+        detector.finalizeGotUpAtSessionEnd(start + 107 * minute)
+        assertEquals(start + 105 * minute, detector.gotUpAtMs)
+        val session = detector.buildSession("night", start, start + 107 * minute)
+        assertEquals(start + 105 * minute, session.gotUpUtcMs)
+    }
+
+    @Test
     fun `a phone screen held on while asleep invalidates the false sleep block`() {
         // 23→24 Dec in miniature: quiet sleep is claimed at 22:35, the phone screen is then used
         // for ~3 minutes (22:43:58-22:47:08), and the real onset is after the phone is put down.
