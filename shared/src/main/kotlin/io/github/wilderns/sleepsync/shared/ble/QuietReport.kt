@@ -43,9 +43,14 @@ object QuietReport {
     /**
      * The phone's ringer after the watch reports its own back. A silent phone stays silent: the
      * watch shows silent as vibrate, and that mapped vibrate must not raise the phone's own choice.
+     * A silent watch must never make the phone silent: that raised DND on the phone through
+     * `ringerModeExternal` (22:50, 27 Dec) and left it there after the night.
      */
-    fun phoneRingerForWatch(phoneRinger: Int, watchRinger: Int): Int =
-        if (phoneRinger == QuietSnapshot.RINGER_SILENT) phoneRinger else watchRinger
+    fun phoneRingerForWatch(phoneRinger: Int, watchRinger: Int): Int = when {
+        phoneRinger == QuietSnapshot.RINGER_SILENT -> phoneRinger
+        watchRinger == QuietSnapshot.RINGER_SILENT -> QuietSnapshot.RINGER_VIBRATE
+        else -> watchRinger
+    }
 
     /**
      * The phone's DND after a watch quiet report: the watch's mirror, the charger window, or a DND
@@ -61,4 +66,17 @@ object QuietReport {
     /** Ownership of the phone DND after the target was applied: only a bridge-requested DND is ours. */
     fun phoneBridgeOwnsDnd(watchDnd: Boolean, chargerWanted: Boolean, ownDnd: Boolean): Boolean =
         !ownDnd && (watchDnd || chargerWanted)
+
+    /**
+     * Ownership after an apply that tried to release DND. If the filter is still on (Android turned
+     * a silent ringer back into DND) and the bridge owned it before, keep ownership so the session
+     * end can retry; dropping it here made the next watch report look like the wearer's own DND.
+     */
+    fun phoneBridgeOwnsDndAfter(
+        watchDnd: Boolean,
+        chargerWanted: Boolean,
+        ownDnd: Boolean,
+        hadOwnership: Boolean,
+        dndAfter: Boolean,
+    ): Boolean = phoneBridgeOwnsDnd(watchDnd, chargerWanted, ownDnd) || (hadOwnership && !ownDnd && dndAfter)
 }

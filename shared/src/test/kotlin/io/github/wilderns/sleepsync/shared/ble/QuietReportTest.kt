@@ -112,6 +112,41 @@ class QuietReportTest {
     }
 
     @Test
+    fun `a silent watch does not make a normal phone silent`() {
+        assertEquals(
+            QuietSnapshot.RINGER_VIBRATE,
+            QuietReport.phoneRingerForWatch(
+                phoneRinger = 2,
+                watchRinger = QuietSnapshot.RINGER_SILENT,
+            ),
+        )
+    }
+
+    @Test
+    fun `the bridge keeps ownership when a DND release leaves the filter on`() {
+        // 27 Dec: phone ringer silent kept Android in DND after the watch off; dropping ownership
+        // here made the next report look like the wearer's own DND.
+        assertTrue(
+            QuietReport.phoneBridgeOwnsDndAfter(
+                watchDnd = false,
+                chargerWanted = false,
+                ownDnd = false,
+                hadOwnership = true,
+                dndAfter = true,
+            ),
+        )
+        assertFalse(
+            QuietReport.phoneBridgeOwnsDndAfter(
+                watchDnd = false,
+                chargerWanted = false,
+                ownDnd = false,
+                hadOwnership = true,
+                dndAfter = false,
+            ),
+        )
+    }
+
+    @Test
     fun `DND off never travels with a silent ringer`() {
         // The state after getting up on 21 Dec: the watch gated DND off while the ringer was still
         // silent for a moment; Android turns silent back into DND, so the two sides cycled.
