@@ -758,6 +758,41 @@ class SleepDetectorTest {
     }
 
     @Test
+    fun `a late short block after a real night confirms the wake on phone use and still records the rise`() {
+        // 27→28 Dec: after the main 02:11-04:48 block and a 04:48 wake, a 05:44-06:52 block was
+        // invalidated by 159 s of phone use. It was a real wake, not an early false onset: its
+        // invalidation left awakeSince null, so the 07:02 phone use could not promote gotUp and
+        // the session would have closed at the window end without a rise.
+        val detector = SleepDetector()
+        detector.begin(start)
+        detector.poll(start + 11 * minute)
+        assertTrue(detector.asleep)
+        detector.poll(start + 100 * minute)
+        assertTrue(detector.asleep)
+
+        detector.notePhoneScreen(screenOn = true, timestampMs = start + 101 * minute)
+        detector.notePhoneScreen(screenOn = false, timestampMs = start + 101 * minute + 155_000)
+        assertFalse(detector.asleep)
+        assertEquals("The main block records the first wake", 1, detector.wakeCount)
+
+        // Back to sleep for a shorter block after the main night.
+        detector.poll(start + 120 * minute)
+        assertTrue("The late block after the main night is sleep", detector.asleep)
+        detector.poll(start + 140 * minute)
+        assertTrue(detector.asleep)
+
+        // A held phone screen ends that block as a real wake, not as an invalidated false block.
+        detector.notePhoneScreen(screenOn = true, timestampMs = start + 141 * minute)
+        detector.notePhoneScreen(screenOn = false, timestampMs = start + 141 * minute + 159_000)
+        assertFalse(detector.asleep)
+        assertEquals("The late block is the second wake", 2, detector.wakeCount)
+
+        // Ten awake minutes and phone use still promote the morning rise.
+        detector.notePhoneScreen(screenOn = true, timestampMs = start + 155 * minute)
+        assertEquals(start + 155 * minute, detector.gotUpAtMs)
+    }
+
+    @Test
     fun `phone use after waking promotes the morning rise without steps`() {
         val detector = SleepDetector()
         detector.begin(start)
