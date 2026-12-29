@@ -146,11 +146,12 @@ class SleepDetector(
     private val awakeSpans = ArrayList<AwakeSpan>()
 
     /** Awake time so far, including the stretch still in progress at [nowMs]. */
-    fun awakeTotalMs(nowMs: Long): Long {
-        val closed = awakeSpans.sumOf { it.durationMs }
-        val open = awakeSinceMs?.let { (nowMs - it).coerceAtLeast(0L) } ?: 0L
-        return closed + open
-    }
+    fun awakeTotalMs(nowMs: Long): Long =
+        awakeSpans.sumOf { it.durationMs } + currentAwakeMs(nowMs)
+
+    /** Length of the awake stretch in progress at [nowMs]; zero while asleep. */
+    fun currentAwakeMs(nowMs: Long): Long =
+        awakeSinceMs?.let { (nowMs - it).coerceAtLeast(0L) } ?: 0L
 
     /**
      * Anchors the timeline at the session start, so [poll] can advance the clock before the first

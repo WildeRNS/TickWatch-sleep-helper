@@ -124,12 +124,15 @@ class SleepTrackingService : LifecycleService() {
         applyDetectedState()
         if (finishIfGotUp()) return
         // Staying awake inside the window ends the night; stirring inside it does not. Fifteen
-        // minutes of confirmed awake time is a morning, three minutes of turning over is not.
+        // minutes of one unbroken awake stretch outside the window is a morning; earlier awake
+        // stretches from the same night (an early false block woken before the main sleep) must
+        // not shorten it. On 29 Dec the cumulative total counted a 55-minute afternoon-ish gap
+        // from 00:32-01:27 and closed the night three minutes after the 07:36 wake.
         val awakeDetector = detector
         if (awakeDetector != null && !awakeDetector.asleep && TrackingState.running.value &&
             !insideSleepWindow()
         ) {
-            val awakeMs = awakeDetector.awakeTotalMs(now)
+            val awakeMs = awakeDetector.currentAwakeMs(now)
             if (awakeMs >= SESSION_END_AWAKE_MS) {
                 trace("awake for ${awakeMs / 60_000} min, finishing the night")
                 StopState(this).suppressAutoStartUntil(now + REARM_MINUTES * 60_000L)

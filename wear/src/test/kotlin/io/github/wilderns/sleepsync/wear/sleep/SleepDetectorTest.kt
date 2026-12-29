@@ -793,6 +793,44 @@ class SleepDetectorTest {
     }
 
     @Test
+    fun `only the current awake stretch counts towards finishing the night`() {
+        // 28->29 Dec: an early 84-minute block ended at 00:32 and the main sleep began at 01:27,
+        // leaving a 55-minute closed awake span. After the 07:36 wake the cumulative awakeTotalMs
+        // said 58 minutes, so the 15-minute morning rule fired after 3 minutes. Only the stretch
+        // in progress since the latest wake may count towards that rule.
+        val detector = SleepDetector()
+        detector.begin(start)
+        detector.poll(start + 30 * minute)
+        assertTrue(detector.asleep)
+
+        detector.noteVendorState(awake = true, timestampMs = start + 30 * minute)
+        detector.poll(start + 42 * minute)
+        assertFalse(detector.asleep)
+        val firstWake = detector.awakeSinceMs!!
+        detector.noteVendorState(awake = false, timestampMs = start + 42 * minute)
+
+        // Back to sleep: the first awake stretch closes and stays in awakeTotalMs.
+        detector.poll(start + 70 * minute)
+        assertTrue(detector.asleep)
+
+        detector.noteVendorState(awake = true, timestampMs = start + 70 * minute)
+        detector.poll(start + 82 * minute)
+        assertFalse(detector.asleep)
+        val lastWake = detector.awakeSinceMs!!
+        assertTrue("The latest wake must be later than the first", lastWake > firstWake)
+        assertEquals("The current stretch starts at the latest wake", start + 82 * minute, lastWake)
+        assertEquals(
+            "Only three minutes have passed since the latest wake",
+            3 * minute,
+            detector.currentAwakeMs(start + 85 * minute),
+        )
+        assertTrue(
+            "The closed early awake stretch still counts in the night's cumulative total",
+            detector.awakeTotalMs(start + 85 * minute) > 3 * minute,
+        )
+    }
+
+    @Test
     fun `phone use after waking promotes the morning rise without steps`() {
         val detector = SleepDetector()
         detector.begin(start)
