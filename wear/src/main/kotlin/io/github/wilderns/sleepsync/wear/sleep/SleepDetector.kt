@@ -329,7 +329,7 @@ class SleepDetector(
 
     /**
      * A long phone screen while asleep ends the current block. It is a real wake when the session
-     * already has a main night block: this block is >= 90 min, or an earlier block was. A later
+     * already has a main night block: this block is >= 60 min, or an earlier block was. A later
      * short block after the night (28 Dec: 05:44-06:52 after 02:11-04:48) is sleep, not a false
      * onset; invalidating it left awakeSince null and blocked gotUp until the window end. Only an
      * early short block with no main block behind it is a false onset.
@@ -351,7 +351,7 @@ class SleepDetector(
             end - block.startMs >= MAIN_SLEEP_MIN_MS
         }
 
-    /** Whether the current sleep block is already a real night (>= 90 min), not an early false onset. */
+    /** Whether the current sleep block is already a real night (>= 60 min), not an early false onset. */
     private fun currentSleepIsMain(timestampMs: Long): Boolean {
         val last = sleepBlocks.lastOrNull()
         val start = if (last != null && last.endMs == null) last.startMs else asleepSinceMs ?: return false
@@ -790,10 +790,12 @@ class SleepDetector(
 
         /**
          * A sleep block shorter than this is not the nightly sleep: the 22→23 Dec first block lasted
-         * 34 minutes of lying still before a 56-minute awake stretch. The first block at least this
-         * long is the night; shorter early blocks before it are not reported as sleep.
+         * 34 minutes of lying still before a 56-minute awake stretch, and 28→29 Dec opened with a
+         * real 84-minute sleep block that the old 90-minute threshold discarded. The first block
+         * at least 60 minutes long is the night; shorter early blocks before it are not reported
+         * as sleep.
          */
-        const val MAIN_SLEEP_MIN_MS = 90 * 60_000L
+        const val MAIN_SLEEP_MIN_MS = 60 * 60_000L
 
         /** A phone screen report older than this no longer holds quiet back (two missed heartbeats). */
         private const val PHONE_SCREEN_STALE_MS = 10 * 60_000L

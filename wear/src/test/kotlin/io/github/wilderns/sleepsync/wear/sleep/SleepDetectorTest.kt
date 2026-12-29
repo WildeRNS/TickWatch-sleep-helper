@@ -679,9 +679,44 @@ class SleepDetectorTest {
     }
 
     @Test
+    fun `an 84-minute first sleep block is part of the night, not a false onset`() {
+        // 28→29 Dec: 23:08:58–00:32:58 was a real 84-minute sleep block, but the 90-minute
+        // threshold discarded it and the night was reported as starting at 01:27:58.
+        val detector = SleepDetector()
+        detector.begin(start)
+        detector.feed(start, 92 * minute, noiseAmplitude = 0.02f)
+        assertTrue(detector.asleep)
+        val firstOnset = detector.asleepSinceMs!!
+        detector.feed(start + 92 * minute, 6 * minute, noiseAmplitude = 3.0f)
+        assertFalse("The first block ends with the restless wake", detector.asleep)
+        assertEquals(1, detector.wakeCount)
+
+        detector.notePhoneScreen(screenOn = true, timestampMs = start + 96 * minute)
+        for (m in 100..145 step 5) {
+            detector.poll(start + (m - 1) * minute)
+            detector.notePhoneScreen(screenOn = true, timestampMs = start + m * minute)
+        }
+        detector.notePhoneScreen(screenOn = false, timestampMs = start + 146 * minute)
+        detector.poll(start + 161 * minute)
+        assertTrue("The second block confirms after the phone is down", detector.asleep)
+        val secondOnset = detector.asleepSinceMs!!
+        assertTrue("Second onset $secondOnset must be later than the first $firstOnset", secondOnset > firstOnset)
+
+        detector.poll(start + 400 * minute)
+        val session = detector.buildSession("night", start, start + 400 * minute)
+        assertEquals("The night starts at the first real block", firstOnset, session.asleepStartUtcMs)
+        assertEquals("The first wake is no longer discarded", 1, session.wakeCount)
+        assertTrue("Both sleep blocks count: ${session.asleepMs}", session.asleepMs > 300 * minute)
+        assertTrue(
+            "The awake span starts at the wake, not the false onset",
+            session.awakeSpans.first().startUtcMs > firstOnset,
+        )
+    }
+
+    @Test
     fun `phone use after a real night block confirms the morning wake instead of invalidating it`() {
         // 25 Dec regression: a 7 h sleep block was silently invalidated by 06:55-06:57 phone use,
-        // leaving the session open with no gotUp. A block >= 90 min must confirm the wake.
+        // leaving the session open with no gotUp. A block >= 60 min must confirm the wake.
         val detector = SleepDetector()
         detector.begin(start)
         detector.poll(start + 11 * minute)

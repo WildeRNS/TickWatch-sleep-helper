@@ -11,6 +11,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -79,6 +80,12 @@ import java.util.concurrent.TimeUnit
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // The app is always light: white status/navigation icons on the pale background were
+        // invisible (targetSdk 37 draws edge-to-edge with transparent bars).
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = true
+            isAppearanceLightNavigationBars = true
+        }
         setContent { MaterialTheme { MobileApp() } }
     }
 }
@@ -232,7 +239,7 @@ fun MobileApp() {
 
     pendingDelete?.let { target ->
         val whenText = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
-            .format(Date(target.startUtcMs))
+            .format(Date(target.asleepStartUtcMs ?: target.startUtcMs))
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
             title = { Text(stringResource(R.string.history_delete_title)) },
@@ -552,6 +559,9 @@ private fun ClearHistoryButton(onClear: () -> Unit) {
 
 @Composable
 private fun SessionCard(session: SleepSession, onDelete: () -> Unit) {
+    // The card is the night, so its header is the moment sleep actually began, not the earlier
+    // moment the watch started recording (usually 22:00, or a false first block).
+    val shownStartMs = session.asleepStartUtcMs ?: session.startUtcMs
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(
@@ -562,7 +572,7 @@ private fun SessionCard(session: SleepSession, onDelete: () -> Unit) {
                 Text(
                     modifier = Modifier.weight(1f),
                     text = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
-                        .format(Date(session.startUtcMs)),
+                        .format(Date(shownStartMs)),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                 )
