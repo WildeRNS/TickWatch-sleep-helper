@@ -31,7 +31,14 @@ class SilentModeStateMachine(
 
     /** Switches to vibrate. Returns true when the ringer is quiet because of this app. */
     fun apply(): Boolean {
-        if (isApplied()) return ringer.ringerMode == MODE_VIBRATE
+        if (isApplied()) {
+            if (ringer.ringerMode == MODE_VIBRATE) return true
+            // The app still owns this window, but something else moved the ringer
+            // (system bedtime, a manual change, or a missed restore on an earlier day).
+            // Re-assert the window instead of silently leaving the watch unquiet.
+            ringer.setRingerMode(MODE_VIBRATE)
+            return ringer.ringerMode == MODE_VIBRATE
+        }
         val previous = ringer.ringerMode
         if (previous == MODE_VIBRATE || previous == MODE_SILENT) return false
         ringer.setRingerMode(MODE_VIBRATE)

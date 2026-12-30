@@ -83,6 +83,30 @@ class SilentModeStateMachineTest {
     }
 
     @Test
+    fun `apply re-asserts vibrate when the ringer drifts back to normal`() {
+        machine.apply()
+        ringer.mode = SilentModeStateMachine.MODE_NORMAL
+
+        assertTrue(machine.apply())
+
+        assertEquals(SilentModeStateMachine.MODE_VIBRATE, ringer.mode)
+        assertEquals(SilentModeStateMachine.MODE_NORMAL, store.previousMode)
+        assertEquals(2, ringer.calls)
+    }
+
+    @Test
+    fun `apply re-asserts vibrate when the ringer drifts to silent`() {
+        machine.apply()
+        ringer.mode = SilentModeStateMachine.MODE_SILENT
+
+        assertTrue(machine.apply())
+
+        assertEquals(SilentModeStateMachine.MODE_VIBRATE, ringer.mode)
+        assertEquals(SilentModeStateMachine.MODE_NORMAL, store.previousMode)
+        assertEquals(2, ringer.calls)
+    }
+
+    @Test
     fun `restore after restore does not reset a mode the user picked meanwhile`() {
         machine.apply()
         machine.restore()
