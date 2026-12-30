@@ -6,8 +6,8 @@
 
 ---
 # TicWatch sleep helper
-![Intro](intro_en.jpeg)
 [![build](https://github.com/WildeRNS/TickWatch-sleep-helper/actions/workflows/build.yml/badge.svg)](https://github.com/WildeRNS/TickWatch-sleep-helper/actions/workflows/build.yml)
+![Intro](intro_en.jpeg)
 
 Sleep tracking on Wear OS (TicWatch Pro 5) with sessions delivered to the phone.
 
