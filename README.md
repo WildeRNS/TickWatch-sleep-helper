@@ -6,10 +6,12 @@
 
 ---
 # TicWatch sleep helper
-
+![Intro](intro_en.jpeg)
 [![build](https://github.com/WildeRNS/TickWatch-sleep-helper/actions/workflows/build.yml/badge.svg)](https://github.com/WildeRNS/TickWatch-sleep-helper/actions/workflows/build.yml)
 
 Sleep tracking on Wear OS (TicWatch Pro 5) with sessions delivered to the phone.
+
+![Intro](functions_en.jpeg)
 
 - `applicationId` (both apps): `io.github.wilderns.sleepsync`
 - License: MIT
