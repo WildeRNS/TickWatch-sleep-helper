@@ -5,11 +5,13 @@
 </p>
 
 ---
-# TicWatch sleep helper
-
 [![build](https://github.com/WildeRNS/TickWatch-sleep-helper/actions/workflows/build.yml/badge.svg)](https://github.com/WildeRNS/TickWatch-sleep-helper/actions/workflows/build.yml)
+# TicWatch sleep helper
+![Intro](intro_uk.jpeg)
 
 Трекінг сну на Wear OS (TicWatch Pro 5) з передачею сесій на телефон.
+
+![Intro](functions_uk.jpeg)
 
 - `applicationId` (обидва застосунки): `io.github.wilderns.sleepsync`
 - Ліцензія: MIT
