@@ -1,3 +1,10 @@
+<p align="center">
+  <b>Language / Мова:</b> 
+  <a href="README.md">🇬🇧 English</a> | 
+  <a href="README.uk.md">🇺🇦 Українська</a>
+</p>
+
+---
 # TicWatch sleep helper
 
 [![build](https://github.com/WildeRNS/TickWatch-sleep-helper/actions/workflows/build.yml/badge.svg)](https://github.com/WildeRNS/TickWatch-sleep-helper/actions/workflows/build.yml)
