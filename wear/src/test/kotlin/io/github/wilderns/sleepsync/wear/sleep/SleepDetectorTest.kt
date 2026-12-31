@@ -620,6 +620,33 @@ class SleepDetectorTest {
     }
 
     @Test
+    fun `repeated phone screen off heartbeats do not restart the quiet run`() {
+        // 30→31 Dec: the phone reported screen off at 22:39 and then repeated the same state on
+        // every heartbeat (22:48, 22:51, 22:56, 23:01, 23:05, 23:19). Each repeat used to reset
+        // quietRun, so the confirmed onset moved from ~22:50 to 23:30. Only the on→off transition
+        // may hold quiet back; a repeated off heartbeat is not new activity.
+        val detector = SleepDetector()
+        detector.begin(start)
+        detector.notePhoneScreen(screenOn = true, timestampMs = start + minute)
+        for (m in 5..20 step 5) {
+            detector.poll(start + (m - 1) * minute)
+            detector.notePhoneScreen(screenOn = true, timestampMs = start + m * minute)
+        }
+        detector.notePhoneScreen(screenOn = false, timestampMs = start + 21 * minute)
+        detector.notePhoneScreen(screenOn = false, timestampMs = start + 26 * minute)
+        detector.notePhoneScreen(screenOn = false, timestampMs = start + 31 * minute)
+
+        detector.poll(start + 35 * minute)
+
+        assertTrue("Repeated off heartbeats must not postpone sleep", detector.asleep)
+        assertEquals(
+            "Onset must follow the 22:39 screen-off, not the last heartbeat",
+            start + 32 * minute,
+            detector.asleepSinceMs,
+        )
+    }
+
+    @Test
     fun `a brief notification glow while asleep does not wake the night`() {
         // The 23:53 Viber notification lit the phone for 20 s while the wearer was already asleep.
         val detector = SleepDetector()

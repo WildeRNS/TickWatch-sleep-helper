@@ -308,7 +308,11 @@ class SleepDetector(
             quietRunMs = 0
             quietRunStartMs = null
         }
-        noteActivity(timestampMs)
+        // A repeated "screen off" is a heartbeat, not new activity: the phone repeats its state on
+        // every watch heartbeat. Treating each one as activity restarted the three-minute hold on
+        // 30→31 Dec at 22:48, 22:51, 22:56, 23:01, 23:05 and 23:19, so the onset moved from the
+        // real 22:50 to 23:30. Only a state change may hold the quiet run back.
+        if (screenOn || wasOn) noteActivity(timestampMs)
         evaluateGotUp(timestampMs)
     }
 
